@@ -10,7 +10,7 @@ class Progress(
     val index: Int, val count: Int, val name: String,
 )
 
-class Outcome(val ok: Boolean, val title: String, val detail: String)
+class Outcome(val ok: Boolean, val title: String, val detail: String, val apps: List<AppPackage> = emptyList())
 
 class Entry(
     val time: Long, val sent: Boolean, val peer: String, val count: Int,
@@ -49,7 +49,7 @@ object Selection {
     fun save(c: Context, items: List<Item>) {
         val a = JSONArray()
         items.forEach {
-            a.put(JSONObject().put("u", it.uri.toString()).put("n", it.name).put("s", it.size).put("m", it.stamp))
+            a.put(JSONObject().put("u", it.uri.toString()).put("n", it.name).put("s", it.size).put("m", it.stamp).put("a", JSONArray(it.parts)))
         }
         prefs(c).edit().putString("items", a.toString()).apply()
     }
@@ -58,7 +58,9 @@ object Selection {
         val a = JSONArray(prefs(c).getString("items", "[]"))
         List(a.length()) { i ->
             val o = a.getJSONObject(i)
-            Item(Uri.parse(o.getString("u")), o.getString("n"), o.getLong("s"), stamp = o.getLong("m"))
+            val parts = o.getJSONArray("a")
+            Item(Uri.parse(o.getString("u")), o.getString("n"), o.getLong("s"), stamp = o.getLong("m"),
+                parts = List(parts.length()) { parts.getString(it) })
         }
     }.getOrDefault(emptyList())
 }

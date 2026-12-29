@@ -227,7 +227,7 @@ class MainActivity : ComponentActivity() {
                             1 -> HistoryList()
                             else -> {
                                 RowCard(R.drawable.ic_person, Magenta, "Meu perfil", "Nome e avatar", "Editar") { editing = true }
-                                RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 0.7", "Transferência direta, sem internet") {}
+                                RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 0.8", "Transferência direta, sem internet") {}
                             }
                         }
                     }
@@ -260,8 +260,18 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun AppRow(app: AppPackage) =
+        RowCard(R.drawable.ic_apps, Lime, app.label,
+            if (app.uris.size > 1) "App em ${app.uris.size} partes" else "APK", "Instalar") { install(this, app) }
+
+    @Composable
     private fun HistoryList() {
         var entries by remember { mutableStateOf(History.list(this)) }
+        val apps = remember { ReceivedApps.list(this) }
+        if (apps.isNotEmpty()) {
+            Text("Apps recebidos", color = Color.White, fontWeight = FontWeight.Bold)
+            apps.forEach { AppRow(it) }
+        }
         if (entries.isEmpty()) {
             IconBadge(R.drawable.ic_list, Cyan, 88.dp)
             Text("Nenhuma transferência ainda", color = Color.Gray)
@@ -306,6 +316,7 @@ class MainActivity : ComponentActivity() {
                 Burst(end.ok)
                 Text(end.title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Black)
                 Text(end.detail, color = Color.LightGray, textAlign = TextAlign.Center)
+                end.apps.forEach { AppRow(it) }
                 val again = lastQr
                 if (!end.ok && again != null) Button({ send(again) }) { Text("Tentar de novo") }
                 Button({ reset() }) { Text(if (end.ok) "Concluir" else "Voltar") }

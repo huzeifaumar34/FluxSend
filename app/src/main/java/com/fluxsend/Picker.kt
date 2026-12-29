@@ -35,7 +35,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class Item(val uri: Uri, val name: String, val size: Long, val thumb: (() -> Bitmap?)? = null, val stamp: Long = 0)
+class Item(val uri: Uri, val name: String, val size: Long, val thumb: (() -> Bitmap?)? = null, val stamp: Long = 0,
+    val parts: List<String> = emptyList()) // APKs de um app dividido
 
 private val tabs = listOf("Arquivos", "Vídeos", "Apps", "Fotos", "Músicas")
 private val filters = listOf("Pastas", "Documentos", "Compactados", "Grandes")
@@ -55,25 +56,29 @@ private fun media(c: Context, base: Uri, thumbs: Boolean, keep: (String, Long) -
     return out
 }
 
-// Só apps de um único APK: os divididos não instalam apenas com o APK base
+// Apps divididos vão com todos os seus APKs
 private fun apps(c: Context): List<Item> {
     val pm = c.packageManager
     val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     return pm.queryIntentActivities(launcher, 0).map { it.activityInfo.applicationInfo }
-        .distinctBy { it.packageName }.filter { it.splitSourceDirs.isNullOrEmpty() }
+        .distinctBy { it.packageName }
         .map { info ->
             val apk = File(info.sourceDir)
-            Item(Uri.fromFile(apk), "${info.loadLabel(pm)}.apk", apk.length(), stamp = apk.lastModified() / 1000, thumb = {
+            val splits = info.splitSourceDirs.orEmpty().toList()
+            val parts = if (splits.isEmpty()) emptyList() else listOf(info.sourceDir) + splits
+            Item(Uri.fromFile(apk), "${info.loadLabel(pm)}.apk",
+                if (parts.isEmpty()) apk.length() else parts.sumOf { File(it).length() },
+                stamp = apk.lastModified() / 1000, parts = parts, thumb = {
                 val icon = info.loadIcon(pm)
                 Bitmap.createBitmap(144, 144, Bitmap.Config.ARGB_8888).also {
                     icon.setBounds(0, 0, 144, 144)
                     icon.draw(android.graphics.Canvas(it))
                 }
             })
-        }.sortedBy { it.name.lowercase() }
+        }.sortedByDescending { it.stamp }
 }
 
-private fun load(c: Context, tab: Int, filter: Int, folder: File): List<Item> {
+private fun load(c: Context, tab: Int, filter: Int, folder: File, hidden: Boolean): List<Item> {
     val all = MediaStore.Files.getContentUri("external")
     fun ext(vararg e: String) = media(c, all, false) { n, _ -> n.substringAfterLast('.').lowercase() in e }
     return when (tab) {
@@ -86,7 +91,8 @@ private fun load(c: Context, tab: Int, filter: Int, folder: File): List<Item> {
             2 -> ext("zip", "rar", "7z", "iso", "apk")
             3 -> media(c, all, false) { _, s -> s > 50_000_000 }
             else -> folder.listFiles().orEmpty()
-                .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+                .filter { hidden || !it.name.startsWith(".") }
+                .sortedWith(compareBy<File> { !it.isDirectory }.thenByDescending { it.lastModified() })
                 .map { Item(Uri.fromFile(it), it.name, if (it.isDirectory) -1 else it.length(), stamp = it.lastModified() / 1000) }
         }
     }
@@ -121,6 +127,7 @@ private fun Mark(on: Boolean, color: Color, modifier: Modifier = Modifier) =
         if (on) Icon(painterResource(R.drawable.ic_check), "Selecionado", Modifier.size(16.dp), tint = Night)
     }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
     val context = LocalContext.current
@@ -129,12 +136,14 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
     var filter by remember { mutableIntStateOf(0) }
     var folder by remember { mutableStateOf(root) }
     var sort by remember { mutableIntStateOf(0) }
+    var hidden by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf<Item?>(null) }
     var query by remember { mutableStateOf<String?>(null) }
     val views = remember { mutableStateMapOf(0 to 2, 1 to 1, 2 to 0, 3 to 0, 4 to 2) }
     val chosen = remember { mutableStateMapOf<Uri, Item>() }
-    val loaded by produceState<List<Item>?>(null, tab, filter, folder) {
+    val loaded by produceState<List<Item>?>(null, tab, filter, folder, hidden) {
         value = null
-        value = withContext(Dispatchers.IO) { runCatching { load(context, tab, filter, folder) }.getOrDefault(emptyList()) }
+        value = withContext(Dispatchers.IO) { runCatching { load(context, tab, filter, folder, hidden) }.getOrDefault(emptyList()) }
     }
     val list = loaded?.filter { it.name.contains(query.orEmpty(), true) }?.let { l ->
         when (sort) {
@@ -161,6 +170,7 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
         else mark(item)
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Night).safeDrawingPadding()) {
         Row(Modifier.padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Tool(R.drawable.ic_back, "Voltar", onClick = onBack)
@@ -195,6 +205,11 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
                 else files.forEach { if (chosen.size < 1000) chosen[it.uri] = it }
             }) { Text(if (all) "Limpar" else "Marcar tudo", color = color) }
         }
+        if (browsing) TextButton({ hidden = !hidden }, Modifier.padding(horizontal = 4.dp)) {
+            Text(if (hidden) "Esconder ocultos" else "Mostrar ocultos", color = Color.Gray, fontSize = 12.sp)
+        }
+        if (tab == 1 || tab == 4) Text("Toque e segure para reproduzir",
+            Modifier.padding(horizontal = 12.dp), color = Color.Gray, fontSize = 12.sp)
         Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
             if (list == null) CircularProgressIndicator(color = color)
             else if (list.isEmpty()) Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -210,7 +225,8 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
                         val shape = RoundedCornerShape(20.dp)
                         val card = Modifier.clip(shape).background(Panel)
                             .border(if (marked) 2.5.dp else 1.dp, if (marked) color else Color(0x22FFFFFF), shape)
-                            .clickable { toggle(item) }
+                            .combinedClickable(onClick = { toggle(item) },
+                                onLongClick = { if (playable(item)) playing = item else toggle(item) })
                         val title = item.name.removeSuffix(if (tab == 2) ".apk" else "")
                         val info = if (item.size < 0) "Pasta" else Formatter.formatShortFileSize(context, item.size)
                         if (view == 2) Row(card.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -250,6 +266,8 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
                 Text("Avançar", fontWeight = FontWeight.Black)
             }
         }
+    }
+    playing?.let { Player(it) { playing = null } }
     }
 }
 

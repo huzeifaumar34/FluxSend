@@ -120,7 +120,7 @@ class Link(
             val s = tls.serverSocketFactory.createServerSocket(0)
             server = s
             val token = random(20)
-            val data = JSONObject().put("v", 2).put("s", ssid).put("p", pass).put("h", HOST)
+            val data = JSONObject().put("v", 3).put("s", ssid).put("p", pass).put("h", HOST)
                 .put("o", s.localPort).put("t", token)
                 .put("f", sha256(store.getCertificate(ALIAS).encoded)).toString()
             qr(data)
@@ -145,7 +145,8 @@ class Link(
                     if (authed && !closed) { // mantém o portal aberto para retomar
                         progress(null)
                         qr(data)
-                        status("Transferência interrompida. No outro celular, toque em \"Tentar de novo\" para continuar de onde parou.")
+                        status((if (e is NoSpace) "${e.message}. Libere espaço" else "Transferência interrompida") +
+                            ". No outro celular, toque em \"Tentar de novo\".")
                     }
                 }
             }
@@ -165,7 +166,7 @@ class Link(
     fun send(text: String, files: List<Item>) {
         try {
             val d = JSONObject(text)
-            if (d.getInt("v") != 2) return fail("Atualize o FluxSend nos dois celulares")
+            if (d.getInt("v") != 3) return fail("Atualize o FluxSend nos dois celulares")
             if (files.isEmpty()) return fail("Nenhum arquivo selecionado")
             val spec = WifiNetworkSpecifier.Builder().setSsid(d.getString("s"))
                 .setWpa2Passphrase(d.getString("p")).build()
@@ -223,6 +224,11 @@ class Link(
     }
 
     // ---------- Arquivos ----------
+    private class NoSpace(message: String) : IOException(message)
+
+    private fun missing(needed: Long, free: Long) =
+        "precisa de %.2f GB e há %.2f GB livres".format(needed / 1e9, free / 1e9)
+
     private class Outgoing(val uri: Uri, val path: String, val size: Long, val stamp: Long)
 
     private inner class Meter(private val total: Long, private val count: Int) {
@@ -250,8 +256,8 @@ class Link(
             }
             progress(Progress(if (total > 0) done.toFloat() / total else 1f, speed, done, total, index, count, name))
         }
-        fun outcome(verb: String) = Outcome(true, verb,
-            "%d arquivo(s), %.1f MB em %.1f s (%.1f MB/s)".format(count, total / 1e6f, seconds, moved / 1e6f / seconds))
+        fun outcome(verb: String, apps: List<AppPackage> = emptyList()) = Outcome(true, verb,
+            "%d arquivo(s), %.1f MB em %.1f s (%.1f MB/s)".format(count, total / 1e6f, seconds, moved / 1e6f / seconds), apps)
     }
 
     private fun record(sent: Boolean, peer: String, names: List<String>, meter: Meter, ok: Boolean) =
@@ -272,6 +278,12 @@ class Link(
                     val path = it.relativeTo(root.parentFile!!).invariantSeparatorsPath
                     out += Outgoing(Uri.fromFile(it), path, it.length(), it.lastModified() / 1000)
                     if (out.size > MAX_FILES) throw IOException("Mais de $MAX_FILES arquivos")
+                }
+            } else if (item.parts.isNotEmpty()) {
+                // App dividido: chega como uma pasta "Nome.apks" com todos os APKs
+                val dir = item.name.removeSuffix(".apk").replace('/', '_') + ".apks"
+                item.parts.map(::File).forEach {
+                    out += Outgoing(Uri.fromFile(it), "$dir/${it.name}", it.length(), it.lastModified() / 1000)
                 }
             } else {
                 val size = realSize(item.uri, item.size) // o índice de mídia pode estar desatualizado
@@ -305,6 +317,8 @@ class Link(
         list.forEach { out.writeUTF(it.path); out.writeLong(it.size); out.writeLong(it.stamp) }
         out.flush()
         val peer = input.readUTF()
+        if (!input.readBoolean()) throw IOException("Falta espaço no outro celular: " +
+            missing(input.readLong(), input.readLong()))
         status("Enviando para $peer…")
         val meter = Meter(list.sumOf { it.size }, list.size)
         val buffer = ByteArray(CHUNK)
@@ -383,22 +397,40 @@ class Link(
         val list = List(count) { Triple(input.readUTF(), input.readLong(), input.readLong()) }
         require(list.all { it.second >= 0 })
         out.writeUTF(me.name)
+        val resolver = app.contentResolver
+        val saved = app.getSharedPreferences("resume", 0) // o que já chegou, inteiro ou em parte
+        val seen = HashMap<String, Int>()
+        val keys = list.map { (path, size, stamp) ->
+            val base = "${safe(path).joinToString("/")}|$size|$stamp"
+            "$base|${seen.merge(base, 1, Int::plus)}" // nomes repetidos no mesmo envio
+        }
+        // Confere o espaço antes de começar, descontando o que já chegou
+        val needed = list.indices.sumOf { i ->
+            val size = list[i].second
+            val have = saved.getString(keys[i], null)?.let { realSize(Uri.parse(it), -1) } ?: -1L
+            if (have in 0..size) size - have else size
+        }
+        val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+        val fits = needed + 50_000_000 <= free
+        out.writeBoolean(fits)
+        if (!fits) { out.writeLong(needed); out.writeLong(free) }
         out.flush()
+        if (!fits) {
+            runCatching { input.read() } // deixa o outro lado ler o aviso antes de fechar
+            throw NoSpace("Falta espaço: " + missing(needed, free))
+        }
         qr(null)
         status("Recebendo de $name…")
         val meter = Meter(list.sumOf { it.second }, count)
         val buffer = ByteArray(CHUNK)
-        val resolver = app.contentResolver
-        val saved = app.getSharedPreferences("resume", 0) // o que já chegou, inteiro ou em parte
-        val seen = HashMap<String, Int>()
+        val apks = LinkedHashMap<String, Pair<String, MutableList<Uri>>>()
         var ok = false
         try {
-            list.forEachIndexed { i, (path, size, stamp) ->
+            list.forEachIndexed { i, (path, size, _) ->
                 val parts = safe(path)
                 meter.index = i + 1
                 meter.name = parts.last()
-                val base = "${parts.joinToString("/")}|$size|$stamp"
-                val key = "$base|${seen.merge(base, 1, Int::plus)}" // nomes repetidos no mesmo envio
+                val key = keys[i]
 
                 var uri = saved.getString(key, null)?.let(Uri::parse)
                 var have = uri?.let { realSize(it, -1) } ?: -1L
@@ -443,13 +475,21 @@ class Link(
                 out.writeBoolean(good)
                 out.flush()
                 if (!good) throw IOException("${meter.name} chegou corrompido")
+                if (meter.name.endsWith(".apk", true)) {
+                    val dir = parts.getOrNull(parts.size - 2)?.takeIf { it.endsWith(".apks") }
+                    val group = if (dir != null) parts.dropLast(1).joinToString("/") else parts.joinToString("/")
+                    val label = dir?.removeSuffix(".apks") ?: meter.name.dropLast(4)
+                    apks.getOrPut(group) { label to mutableListOf() }.second.add(target)
+                }
             }
             ok = true
             runCatching { input.readBoolean() } // espera o outro lado confirmar antes de fechar
         } finally {
             record(false, name, list.map { it.first }, meter, ok)
         }
-        ended(meter.outcome("Recebido!"))
+        val received = apks.values.map { AppPackage(it.first, it.second) }
+        ReceivedApps.add(app, received)
+        ended(meter.outcome("Recebido!", received))
     }
 
     fun close() {
