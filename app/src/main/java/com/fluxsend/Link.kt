@@ -5,7 +5,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
-import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.net.*
 import android.net.wifi.WifiNetworkSpecifier
@@ -145,7 +144,7 @@ class Link(
     }.start()
 
     // ---------- Emissor ----------
-    fun send(text: String, files: List<Uri>) {
+    fun send(text: String, files: List<Item>) {
         try {
             val d = JSONObject(text)
             require(d.getInt("v") == 1)
@@ -170,7 +169,7 @@ class Link(
         }
     }
 
-    private fun transfer(network: Network, d: JSONObject, files: List<Uri>) = Thread {
+    private fun transfer(network: Network, d: JSONObject, files: List<Item>) = Thread {
         try {
             val trust = object : X509TrustManager {
                 override fun checkClientTrusted(c: Array<X509Certificate>, a: String) =
@@ -214,16 +213,8 @@ class Link(
             .format(count, total / 1e6f, seconds(), total / 1e6f / seconds())
     }
 
-    private fun info(uri: Uri): Pair<String, Long> {
-        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-            null, null, null)?.use {
-            if (it.moveToFirst() && !it.isNull(1)) return (it.getString(0) ?: "arquivo") to it.getLong(1)
-        }
-        throw IOException("Não foi possível ler o tamanho de um arquivo")
-    }
-
-    private fun sendFiles(out: DataOutputStream, input: DataInputStream, token: String, files: List<Uri>) {
-        val list = files.map { info(it) }
+    private fun sendFiles(out: DataOutputStream, input: DataInputStream, token: String, files: List<Item>) {
+        val list = files.map { it.name to it.size }
         out.writeUTF(token)
         out.writeUTF(me.name)
         out.writeUTF(me.avatar)
@@ -233,10 +224,10 @@ class Link(
         status("Enviando para ${input.readUTF()}…")
         val meter = Meter(list.sumOf { it.second })
         val buffer = ByteArray(CHUNK)
-        files.zip(list).forEach { (uri, file) ->
+        files.zip(list).forEach { (item, file) ->
             val hash = MessageDigest.getInstance("SHA-256")
             var left = file.second
-            (app.contentResolver.openInputStream(uri) ?: throw IOException("Arquivo inacessível")).use { source ->
+            (app.contentResolver.openInputStream(item.uri) ?: throw IOException("Arquivo inacessível")).use { source ->
                 while (left > 0) {
                     val n = source.read(buffer, 0, minOf(left, CHUNK.toLong()).toInt())
                     if (n < 0) throw IOException("Arquivo mudou durante o envio")

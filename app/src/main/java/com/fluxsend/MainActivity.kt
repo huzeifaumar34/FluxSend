@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import android.graphics.Bitmap
 import android.net.Uri
+import android.content.pm.PackageManager
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -51,7 +53,14 @@ class MainActivity : ComponentActivity() {
     private var speed by mutableFloatStateOf(0f)
     private var profile by mutableStateOf<Profile?>(null)
     private var editing by mutableStateOf(false)
-    private var selected = emptyList<Uri>()
+    private var selected = emptyList<Item>()
+    private var picking by mutableStateOf<Int?>(null)
+    private var access by mutableStateOf(false)
+
+    override fun onResume() { super.onResume(); access = hasAccess() }
+
+    private fun hasAccess() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+    else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,7 +101,7 @@ class MainActivity : ComponentActivity() {
             when {
                 r.values.any { !it } -> status = "Permissão negada"
                 sending -> scanner.launch(ScanOptions().setPrompt("Aponte para o QR")
-                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false))
+                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false))
                 else -> start().receive()
             }
         }
@@ -105,10 +114,29 @@ class MainActivity : ComponentActivity() {
         }
         var tab by remember { mutableIntStateOf(0) }
         var menu by remember { mutableStateOf(false) }
-        val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { r ->
-            if (r.isNotEmpty()) { selected = r; ask(true) }
+        val storage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { access = it }
+        fun pick(start: Int = 0) { picking = start }
+        val pickTab = picking
+        if (pickTab != null) {
+            if (access) Picker(pickTab, { picking = null }) { selected = it; picking = null; ask(true) }
+            else {
+                BackHandler { picking = null }
+                Column(
+                    Modifier.fillMaxSize().background(Night).padding(32.dp),
+                    Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+                ) {
+                    Text("Permita o acesso aos arquivos para escolher o que enviar.", color = Color.White,
+                        textAlign = TextAlign.Center)
+                    Button({
+                        if (Build.VERSION.SDK_INT >= 30) startActivity(Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+                        else storage.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    }) { Text("Permitir acesso") }
+                    TextButton({ picking = null }) { Text("Voltar") }
+                }
+            }
+            return
         }
-        fun pick() = files.launch(arrayOf("*/*"))
         BackHandler(busy) { reset() }
         Scaffold(
             containerColor = Night,
@@ -164,7 +192,7 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                             Orb("Enviar", R.drawable.ic_send, Cyan) { pick() }
                             Orb("Receber", R.drawable.ic_receive, Magenta) { ask(false) }
-                            Orb("Arquivos", R.drawable.ic_folder, Lime) { pick() }
+                            Orb("Arquivos", R.drawable.ic_folder, Lime) { pick(0) }
                         }
                         if (status.isNotEmpty()) Text(status, color = Color.White)
                         Storage()
@@ -177,7 +205,7 @@ class MainActivity : ComponentActivity() {
                         profile?.let {
                             Card("${it.avatar} ${it.name}", "Toque para trocar nome ou avatar", Magenta) { editing = true }
                         }
-                        Card("FluxSend 0.3", "Transferência direta, sem internet", Cyan) {}
+                        Card("FluxSend 0.4", "Transferência direta, sem internet", Cyan) {}
                     }
                 }
             }
