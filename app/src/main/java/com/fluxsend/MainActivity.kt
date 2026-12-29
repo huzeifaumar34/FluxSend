@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -46,23 +47,37 @@ class MainActivity : ComponentActivity() {
     private var status by mutableStateOf("")
     private var code by mutableStateOf<String?>(null)
     private var busy by mutableStateOf(false)
+    private var percent by mutableStateOf<Float?>(null)
+    private var speed by mutableFloatStateOf(0f)
+    private var profile by mutableStateOf<Profile?>(null)
+    private var editing by mutableStateOf(false)
+    private var selected = emptyList<Uri>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContent { MaterialTheme(darkColorScheme()) { Screen() } }
+        profile = Profile.load(this)
+        setContent {
+            MaterialTheme(darkColorScheme()) {
+                val p = profile
+                if (p == null || editing) ProfileScreen(p) { it.save(this); profile = it; editing = false }
+                else Screen()
+            }
+        }
     }
 
     private fun start(): Link {
         link?.close()
         busy = true
         code = null
-        return Link(this, { s -> runOnUiThread { status = s } }, { q -> runOnUiThread { code = q } })
+        percent = null
+        return Link(this, { s -> runOnUiThread { status = s } }, { q -> runOnUiThread { code = q } },
+            profile!!, { p, v -> runOnUiThread { percent = p; speed = v } })
             .also { link = it }
     }
 
     private fun reset() {
-        link?.close(); link = null; busy = false; code = null; status = ""
+        link?.close(); link = null; busy = false; code = null; status = ""; percent = null
     }
 
     override fun onDestroy() { link?.close(); super.onDestroy() }
@@ -71,7 +86,7 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         var sending by remember { mutableStateOf(false) }
         val scanner = rememberLauncherForActivityResult(ScanContract()) { r ->
-            r.contents?.let { start().send(it) }
+            r.contents?.let { start().send(it, selected) }
         }
         val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
             when {
@@ -91,8 +106,9 @@ class MainActivity : ComponentActivity() {
         var tab by remember { mutableIntStateOf(0) }
         var menu by remember { mutableStateOf(false) }
         val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { r ->
-            if (r.isNotEmpty()) toast("${r.size} selecionado(s). O envio chega na próxima etapa.")
+            if (r.isNotEmpty()) { selected = r; ask(true) }
         }
+        fun pick() = files.launch(arrayOf("*/*"))
         BackHandler(busy) { reset() }
         Scaffold(
             containerColor = Night,
@@ -121,7 +137,7 @@ class MainActivity : ComponentActivity() {
                     if (!busy) Box {
                         TextButton({ menu = true }) { Text("+", color = Cyan, fontSize = 32.sp) }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text("Escanear código QR") }, { menu = false; ask(true) })
+                            DropdownMenuItem({ Text("Escanear código QR") }, { menu = false; pick() })
                             listOf("Convidar", "Conectar ao PC", "Clonar telefone", "Compartilhar em grupo").forEach {
                                 DropdownMenuItem({ Text("$it (em breve)") }, { menu = false; toast("$it: em breve") })
                             }
@@ -137,13 +153,18 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Text(status, color = Color.White, textAlign = TextAlign.Center)
+                        percent?.let { p ->
+                            Text("%.1f MB/s".format(speed), color = Cyan, fontSize = 36.sp, fontWeight = FontWeight.Black)
+                            LinearProgressIndicator({ p }, Modifier.fillMaxWidth().height(10.dp), color = Magenta)
+                            Text("${(p * 100).toInt()}%", color = Color.White)
+                        }
                         OutlinedButton({ reset() }) { Text("Voltar", color = Cyan) }
                     }
                     tab == 0 -> {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            Orb("Enviar", R.drawable.ic_send, Cyan) { ask(true) }
+                            Orb("Enviar", R.drawable.ic_send, Cyan) { pick() }
                             Orb("Receber", R.drawable.ic_receive, Magenta) { ask(false) }
-                            Orb("Arquivos", R.drawable.ic_folder, Lime) { files.launch(arrayOf("*/*")) }
+                            Orb("Arquivos", R.drawable.ic_folder, Lime) { pick() }
                         }
                         if (status.isNotEmpty()) Text(status, color = Color.White)
                         Storage()
@@ -153,8 +174,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     else -> {
-                        Card(Build.MODEL, "Android ${Build.VERSION.RELEASE}", Magenta) {}
-                        Card("FluxSend 0.2", "Transferência direta, sem internet", Cyan) {}
+                        profile?.let {
+                            Card("${it.avatar} ${it.name}", "Toque para trocar nome ou avatar", Magenta) { editing = true }
+                        }
+                        Card("FluxSend 0.3", "Transferência direta, sem internet", Cyan) {}
                     }
                 }
             }

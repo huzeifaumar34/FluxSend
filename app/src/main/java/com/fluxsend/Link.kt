@@ -1,7 +1,12 @@
 package com.fluxsend
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import android.net.*
 import android.net.wifi.WifiNetworkSpecifier
 import android.net.wifi.p2p.*
@@ -18,6 +23,7 @@ import java.security.spec.ECGenParameterSpec
 import javax.net.ssl.*
 
 private const val HOST = "192.168.49.1" // IP padrão do dono do grupo Wi-Fi Direct
+private const val CHUNK = 256 * 1024
 private const val ALIAS = "fluxsend-tls"
 
 private fun sha256(b: ByteArray) =
@@ -34,6 +40,8 @@ class Link(
     context: Context,
     private val status: (String) -> Unit,
     private val qr: (String?) -> Unit,
+    private val me: Profile,
+    private val progress: (Float, Float) -> Unit,
 ) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -43,6 +51,7 @@ class Link(
     private var server: ServerSocket? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var closed = false
+    @Volatile private var current: Socket? = null
 
     // ---------- Receptor ----------
     fun receive() {
@@ -114,24 +123,29 @@ class Link(
             var done = false
             while (!done && !closed) {
                 val c = s.accept()
+                current = c
+                var authed = false
                 try {
                     c.use {
-                        it.soTimeout = 10_000
-                        if (DataInputStream(it.getInputStream()).readUTF() == token) {
-                            DataOutputStream(it.getOutputStream()).apply { writeUTF("OK"); flush() }
+                        it.soTimeout = 30_000
+                        val input = DataInputStream(BufferedInputStream(it.getInputStream(), CHUNK))
+                        if (input.readUTF() == token) {
+                            authed = true
+                            receiveFiles(input, DataOutputStream(it.getOutputStream()))
                             done = true
                         }
                     }
-                } catch (e: IOException) { /* conexão inválida: continua esperando */ }
+                } catch (e: Exception) {
+                    if (authed) throw e // falhou no meio da transferência
+                }
             }
-            if (done) { qr(null); status("Conectado! Mensagem de teste recebida ⚡") }
         } catch (e: Exception) {
             if (!closed) status("Erro: ${e.message}")
         }
     }.start()
 
     // ---------- Emissor ----------
-    fun send(text: String) {
+    fun send(text: String, files: List<Uri>) {
         try {
             val d = JSONObject(text)
             require(d.getInt("v") == 1)
@@ -144,7 +158,7 @@ class Link(
             val cb = object : ConnectivityManager.NetworkCallback() {
                 private var started = false
                 override fun onAvailable(network: Network) {
-                    if (!started) { started = true; hello(network, d) }
+                    if (!started) { started = true; transfer(network, d, files) }
                 }
                 override fun onUnavailable() = status("Não foi possível conectar")
             }
@@ -156,7 +170,7 @@ class Link(
         }
     }
 
-    private fun hello(network: Network, d: JSONObject) = Thread {
+    private fun transfer(network: Network, d: JSONObject, files: List<Uri>) = Thread {
         try {
             val trust = object : X509TrustManager {
                 override fun checkClientTrusted(c: Array<X509Certificate>, a: String) =
@@ -169,23 +183,133 @@ class Link(
             val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
             val raw = Socket()
             network.bindSocket(raw)
-            raw.soTimeout = 10_000
+            current = raw
+            raw.soTimeout = 30_000
             raw.connect(InetSocketAddress(d.getString("h"), d.getInt("o")), 10_000)
             (tls.socketFactory.createSocket(raw, d.getString("h"), d.getInt("o"), true) as SSLSocket).use {
                 it.startHandshake()
-                DataOutputStream(it.outputStream).apply { writeUTF(d.getString("t")); flush() }
-                val ok = DataInputStream(it.inputStream).readUTF() == "OK"
-                status(if (ok) "Conectado! Mensagem de teste enviada ⚡" else "Resposta inesperada")
+                sendFiles(DataOutputStream(it.outputStream), DataInputStream(it.inputStream),
+                    d.getString("t"), files)
             }
         } catch (e: Exception) {
             if (!closed) status("Erro: ${e.message}")
         }
     }.start()
 
+    // ---------- Arquivos ----------
+    private inner class Meter(private val total: Long) {
+        private var done = 0L
+        private var last = 0L
+        private val start = SystemClock.elapsedRealtime()
+        private fun seconds() = maxOf(SystemClock.elapsedRealtime() - start, 1L) / 1000f
+        fun add(n: Int) {
+            done += n
+            val now = SystemClock.elapsedRealtime()
+            if (now - last > 250 || done == total) {
+                last = now
+                progress(if (total > 0) done.toFloat() / total else 1f, done / 1e6f / seconds())
+            }
+        }
+        fun summary(count: Int) = "✅ %d arquivo(s), %.1f MB em %.1f s (%.1f MB/s)"
+            .format(count, total / 1e6f, seconds(), total / 1e6f / seconds())
+    }
+
+    private fun info(uri: Uri): Pair<String, Long> {
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(1)) return (it.getString(0) ?: "arquivo") to it.getLong(1)
+        }
+        throw IOException("Não foi possível ler o tamanho de um arquivo")
+    }
+
+    private fun sendFiles(out: DataOutputStream, input: DataInputStream, token: String, files: List<Uri>) {
+        val list = files.map { info(it) }
+        out.writeUTF(token)
+        out.writeUTF(me.name)
+        out.writeUTF(me.avatar)
+        out.writeInt(list.size)
+        list.forEach { out.writeUTF(it.first); out.writeLong(it.second) }
+        out.flush()
+        status("Enviando para ${input.readUTF()}…")
+        val meter = Meter(list.sumOf { it.second })
+        val buffer = ByteArray(CHUNK)
+        files.zip(list).forEach { (uri, file) ->
+            val hash = MessageDigest.getInstance("SHA-256")
+            var left = file.second
+            (app.contentResolver.openInputStream(uri) ?: throw IOException("Arquivo inacessível")).use { source ->
+                while (left > 0) {
+                    val n = source.read(buffer, 0, minOf(left, CHUNK.toLong()).toInt())
+                    if (n < 0) throw IOException("Arquivo mudou durante o envio")
+                    out.write(buffer, 0, n)
+                    hash.update(buffer, 0, n)
+                    left -= n
+                    meter.add(n)
+                }
+            }
+            out.write(hash.digest())
+            out.flush()
+            if (!input.readBoolean()) throw IOException("${file.first} chegou corrompido")
+        }
+        status(meter.summary(list.size))
+    }
+
+    private fun receiveFiles(input: DataInputStream, out: DataOutputStream) {
+        val name = input.readUTF()
+        val avatar = input.readUTF()
+        val count = input.readInt()
+        require(count in 1..1000)
+        val list = List(count) { input.readUTF() to input.readLong() }
+        out.writeUTF("${me.avatar} ${me.name}")
+        out.flush()
+        qr(null)
+        status("Recebendo de $avatar $name…")
+        val meter = Meter(list.sumOf { it.second })
+        val buffer = ByteArray(CHUNK)
+        val resolver = app.contentResolver
+        list.forEach { (rawName, size) ->
+            val fileName = rawName.substringAfterLast('/').substringAfterLast('\\')
+            val type = MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, type ?: "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/FluxSend")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("Não foi possível salvar")
+            var ok = false
+            try {
+                val hash = MessageDigest.getInstance("SHA-256")
+                (resolver.openOutputStream(uri) ?: throw IOException("Não foi possível salvar")).use { target ->
+                    var left = size
+                    while (left > 0) {
+                        val n = input.read(buffer, 0, minOf(left, CHUNK.toLong()).toInt())
+                        if (n < 0) throw EOFException("Conexão interrompida")
+                        target.write(buffer, 0, n)
+                        hash.update(buffer, 0, n)
+                        left -= n
+                        meter.add(n)
+                    }
+                }
+                val expected = ByteArray(32).also { input.readFully(it) }
+                ok = expected.contentEquals(hash.digest())
+                out.writeBoolean(ok)
+                out.flush()
+                if (!ok) throw IOException("$fileName chegou corrompido")
+            } finally {
+                if (ok) resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                else resolver.delete(uri, null, null)
+            }
+        }
+        status(meter.summary(count))
+    }
+
     fun close() {
         closed = true
         main.removeCallbacksAndMessages(null)
         runCatching { server?.close() }
+        runCatching { current?.close() }
         callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         channel?.let { p2p.removeGroup(it, null) }
     }
