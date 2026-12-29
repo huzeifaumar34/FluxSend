@@ -1,6 +1,7 @@
-# FluxSend: etapa 1
+# FluxSend
 
-Conecta dois celulares por QR e troca uma mensagem de teste.
+Envia arquivos, pastas, fotos, vídeos, músicas e apps entre dois celulares Android, sem internet.
+Os dois aparelhos precisam da mesma versão (a 0.7 não conversa com as anteriores).
 
 ## Enviar ao GitHub (Debian no Termux)
 Crie antes um repositório vazio. Dentro da pasta FluxSend:
@@ -29,5 +30,7 @@ Guarde uma cópia do .jks e não o envie ao repositório.
 
 ## Teste
 1. Instale nos dois celulares, com o Wi-Fi ligado (Android 10 a 12: ligue também a localização).
-2. Celular A: Receber. Celular B: Enviar e escaneie o QR.
-3. Os dois devem mostrar "Conectado!".
+2. Celular A: Receber. Celular B: Enviar, escolha os itens e escaneie o QR.
+3. Para testar a retomada: desligue o Wi-Fi do emissor no meio de um arquivo grande, religue e toque em "Tentar de novo".
+
+Pastas vazias não são recriadas. Os arquivos chegam em Download/FluxSend.

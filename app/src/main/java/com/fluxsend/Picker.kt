@@ -35,20 +35,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class Item(val uri: Uri, val name: String, val size: Long, val thumb: (() -> Bitmap?)? = null)
+class Item(val uri: Uri, val name: String, val size: Long, val thumb: (() -> Bitmap?)? = null, val stamp: Long = 0)
 
 private val tabs = listOf("Arquivos", "Vídeos", "Apps", "Fotos", "Músicas")
 private val filters = listOf("Pastas", "Documentos", "Compactados", "Grandes")
 
 private fun media(c: Context, base: Uri, thumbs: Boolean, keep: (String, Long) -> Boolean = { _, _ -> true }): List<Item> {
     val out = mutableListOf<Item>()
-    c.contentResolver.query(base, arrayOf("_id", "_display_name", "_size"), null, null, "date_modified DESC")?.use {
+    c.contentResolver.query(base, arrayOf("_id", "_display_name", "_size", "date_modified"), null, null, "date_modified DESC")?.use {
         while (it.moveToNext()) {
             val name = it.getString(1) ?: continue
             val size = it.getLong(2)
             if (size <= 0 || !keep(name, size)) continue
             val uri = ContentUris.withAppendedId(base, it.getLong(0))
-            out += Item(uri, name, size, if (thumbs) ({ c.contentResolver.loadThumbnail(uri, Size(240, 240), null) }) else null)
+            out += Item(uri, name, size, if (thumbs) ({ c.contentResolver.loadThumbnail(uri, Size(240, 240), null) }) else null,
+                it.getLong(3))
         }
     }
     return out
@@ -62,13 +63,13 @@ private fun apps(c: Context): List<Item> {
         .distinctBy { it.packageName }.filter { it.splitSourceDirs.isNullOrEmpty() }
         .map { info ->
             val apk = File(info.sourceDir)
-            Item(Uri.fromFile(apk), "${info.loadLabel(pm)}.apk", apk.length()) {
+            Item(Uri.fromFile(apk), "${info.loadLabel(pm)}.apk", apk.length(), stamp = apk.lastModified() / 1000, thumb = {
                 val icon = info.loadIcon(pm)
                 Bitmap.createBitmap(144, 144, Bitmap.Config.ARGB_8888).also {
                     icon.setBounds(0, 0, 144, 144)
                     icon.draw(android.graphics.Canvas(it))
                 }
-            }
+            })
         }.sortedBy { it.name.lowercase() }
 }
 
@@ -86,7 +87,7 @@ private fun load(c: Context, tab: Int, filter: Int, folder: File): List<Item> {
             3 -> media(c, all, false) { _, s -> s > 50_000_000 }
             else -> folder.listFiles().orEmpty()
                 .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-                .map { Item(Uri.fromFile(it), it.name, if (it.isDirectory) -1 else it.length()) }
+                .map { Item(Uri.fromFile(it), it.name, if (it.isDirectory) -1 else it.length(), stamp = it.lastModified() / 1000) }
         }
     }
 }
@@ -150,10 +151,14 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
         else if (browsing && folder != root) folder = folder.parentFile ?: root
         else onBack()
     }
+    // Pasta: tocar abre, o círculo marca a pasta inteira
+    fun mark(item: Item) {
+        if (item.uri in chosen) chosen.remove(item.uri)
+        else if (item.size != 0L && chosen.size < 1000) chosen[item.uri] = item
+    }
     fun toggle(item: Item) {
         if (item.size < 0) { folder = File(item.uri.path!!); query = null }
-        else if (item.uri in chosen) chosen.remove(item.uri)
-        else if (item.size > 0 && chosen.size < 1000) chosen[item.uri] = item
+        else mark(item)
     }
 
     Column(Modifier.fillMaxSize().background(Night).safeDrawingPadding()) {
@@ -183,7 +188,7 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
                 Icon(painterResource(R.drawable.ic_sort), null, Modifier.size(16.dp), tint = color)
                 Text(" ${sorts[sort]}", color = color)
             }
-            val files = list.orEmpty().filter { it.size > 0 }
+            val files = list.orEmpty().filter { it.size != 0L }
             val all = files.isNotEmpty() && files.all { it.uri in chosen }
             TextButton({
                 if (all) files.forEach { chosen.remove(it.uri) }
@@ -215,11 +220,11 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
                                     fontWeight = FontWeight.Bold)
                                 Text(info, color = Color.Gray, fontSize = 12.sp)
                             }
-                            if (item.size >= 0) Mark(marked, color)
+                            Mark(marked, color, Modifier.clickable { mark(item) })
                         } else Column(card) {
                             Box(Modifier.fillMaxWidth().aspectRatio(if (tab == 1 && view == 1) 1.3f else 1f)) {
                                 Thumb(item, Modifier.fillMaxSize().padding(if (tab == 2) 16.dp else 0.dp))
-                                if (item.size >= 0) Mark(marked, color, Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp))
+                                Mark(marked, color, Modifier.align(Alignment.TopEnd).padding(6.dp).clickable { mark(item) })
                             }
                             Column(Modifier.padding(8.dp)) {
                                 Text(title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
@@ -230,13 +235,15 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
                 }
             }
         }
-        val total = chosen.values.sumOf { it.size }
+        val total = chosen.values.sumOf { maxOf(it.size, 0L) }
+        val folders = chosen.values.count { it.size < 0 }
         Row(Modifier.padding(12.dp).fillMaxWidth().background(Panel, RoundedCornerShape(26.dp))
             .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(26.dp)).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("${chosen.size} selecionado(s)", color = Color.White, fontWeight = FontWeight.Bold)
-                Text(Formatter.formatShortFileSize(context, total), color = color, fontSize = 13.sp)
+                Text(Formatter.formatShortFileSize(context, total) + if (folders > 0) " + $folders pasta(s)" else "",
+                    color = color, fontSize = 13.sp)
             }
             Button({ onNext(chosen.values.toList()) }, enabled = chosen.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Night)) {

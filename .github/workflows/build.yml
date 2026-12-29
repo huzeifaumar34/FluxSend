@@ -19,6 +19,6 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/fluxsend.jks"
           echo "KEYSTORE_FILE=$RUNNER_TEMP/fluxsend.jks" >> "$GITHUB_ENV"
-      - run: gradle assembleDebug
+      - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
-        with: { name: FluxSend-apk, path: app/build/outputs/apk/debug/*.apk }
+        with: { name: FluxSend-apk, path: app/build/outputs/apk/release/*.apk }

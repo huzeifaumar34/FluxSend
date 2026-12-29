@@ -86,13 +86,13 @@ A transferência roda separada da interface. As animações são reduzidas em ap
 
 ## 9. Etapas
 
-- [ ] **1. Conexão:** projeto base, build no Actions e conexão por QR entre dois celulares.
+- [x] **1. Conexão:** projeto base, build no Actions e conexão por QR entre dois celulares.
   - Pronto quando: os dois trocam uma mensagem de teste.
-- [ ] **2. Um arquivo:** envio e medição de velocidade.
+- [x] **2. Um arquivo:** envio e medição de velocidade.
   - Pronto quando: o arquivo chega idêntico (SHA-256).
-- [ ] **3. Vários e pastas:** manifesto, estrutura de pastas e retomada.
+- [x] **3. Vários e pastas:** manifesto, estrutura de pastas e retomada.
   - Pronto quando: uma transferência interrompida continua de onde parou.
-- [ ] **4. Interface:** tema, animações e histórico.
+- [x] **4. Interface:** tema, animações e histórico.
 - [ ] **5. Windows:** app em Compose Desktop, na mesma rede local.
 
 ## 10. Meta de velocidade

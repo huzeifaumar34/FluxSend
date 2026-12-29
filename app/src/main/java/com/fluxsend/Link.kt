@@ -24,6 +24,8 @@ import javax.net.ssl.*
 private const val HOST = "192.168.49.1" // IP padrão do dono do grupo Wi-Fi Direct
 private const val CHUNK = 256 * 1024
 private const val ALIAS = "fluxsend-tls"
+private const val MAX_FILES = 10_000
+private const val TIMEOUT = 60_000 // inclui o tempo de conferir um arquivo parcial grande
 
 private fun sha256(b: ByteArray) =
     MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
@@ -40,7 +42,8 @@ class Link(
     private val status: (String) -> Unit,
     private val qr: (String?) -> Unit,
     private val me: Profile,
-    private val progress: (Float, Float) -> Unit,
+    private val progress: (Progress?) -> Unit,
+    private val ended: (Outcome) -> Unit,
 ) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -117,10 +120,10 @@ class Link(
             val s = tls.serverSocketFactory.createServerSocket(0)
             server = s
             val token = random(20)
-            val data = JSONObject().put("v", 1).put("s", ssid).put("p", pass).put("h", HOST)
+            val data = JSONObject().put("v", 2).put("s", ssid).put("p", pass).put("h", HOST)
                 .put("o", s.localPort).put("t", token)
-                .put("f", sha256(store.getCertificate(ALIAS).encoded))
-            qr(data.toString())
+                .put("f", sha256(store.getCertificate(ALIAS).encoded)).toString()
+            qr(data)
             status("Peça para o outro celular escanear")
             var done = false
             while (!done && !closed) {
@@ -129,28 +132,41 @@ class Link(
                 var authed = false
                 try {
                     c.use {
-                        it.soTimeout = 30_000
+                        it.soTimeout = 15_000
                         val input = DataInputStream(BufferedInputStream(it.getInputStream(), CHUNK))
                         if (input.readUTF() == token) {
                             authed = true
+                            it.soTimeout = TIMEOUT
                             receiveFiles(input, DataOutputStream(it.getOutputStream()))
                             done = true
                         }
                     }
                 } catch (e: Exception) {
-                    if (authed) throw e // falhou no meio da transferência
+                    if (authed && !closed) { // mantém o portal aberto para retomar
+                        progress(null)
+                        qr(data)
+                        status("Transferência interrompida. No outro celular, toque em \"Tentar de novo\" para continuar de onde parou.")
+                    }
                 }
             }
+            if (done) {
+                runCatching { s.close() }
+                main.postDelayed({ channel?.let { p2p.removeGroup(it, null) } }, 1500)
+            }
         } catch (e: Exception) {
-            if (!closed) status("Erro: ${e.message}")
+            if (!closed) fail(e.message)
         }
     }.start()
+
+    private fun fail(message: String?) =
+        ended(Outcome(false, "Não deu certo", message ?: "Conexão interrompida"))
 
     // ---------- Emissor ----------
     fun send(text: String, files: List<Item>) {
         try {
             val d = JSONObject(text)
-            require(d.getInt("v") == 1)
+            if (d.getInt("v") != 2) return fail("Atualize o FluxSend nos dois celulares")
+            if (files.isEmpty()) return fail("Nenhum arquivo selecionado")
             val spec = WifiNetworkSpecifier.Builder().setSsid(d.getString("s"))
                 .setWpa2Passphrase(d.getString("p")).build()
             val request = NetworkRequest.Builder()
@@ -162,13 +178,14 @@ class Link(
                 override fun onAvailable(network: Network) {
                     if (!started) { started = true; transfer(network, d, files) }
                 }
-                override fun onUnavailable() = status("Não foi possível conectar")
+                override fun onLost(network: Network) { runCatching { current?.close() } }
+                override fun onUnavailable() = fail("Não foi possível conectar")
             }
             callback = cb
             status("Confirme a conexão no aviso do Android…")
             cm.requestNetwork(request, cb, 60_000)
         } catch (e: Exception) {
-            status("QR inválido")
+            fail("QR inválido")
         }
     }
 
@@ -186,7 +203,7 @@ class Link(
             val raw = Socket()
             network.bindSocket(raw)
             current = raw
-            raw.soTimeout = 30_000
+            raw.soTimeout = TIMEOUT
             raw.connect(InetSocketAddress(d.getString("h"), d.getInt("o")), 10_000)
             (tls.socketFactory.createSocket(raw, d.getString("h"), d.getInt("o"), true) as SSLSocket).use {
                 it.startHandshake()
@@ -194,109 +211,245 @@ class Link(
                     d.getString("t"), files)
             }
         } catch (e: Exception) {
-            if (!closed) status("Erro: ${e.message}")
+            if (!closed) fail(e.message)
+        } finally {
+            release() // devolve o Wi-Fi normal ao celular
         }
     }.start()
 
-    // ---------- Arquivos ----------
-    private inner class Meter(private val total: Long) {
-        private var done = 0L
-        private var last = 0L
-        private val start = SystemClock.elapsedRealtime()
-        private fun seconds() = maxOf(SystemClock.elapsedRealtime() - start, 1L) / 1000f
-        fun add(n: Int) {
-            done += n
-            val now = SystemClock.elapsedRealtime()
-            if (now - last > 250 || done == total) {
-                last = now
-                progress(if (total > 0) done.toFloat() / total else 1f, done / 1e6f / seconds())
-            }
-        }
-        fun summary(count: Int) = "Concluído: %d arquivo(s), %.1f MB em %.1f s (%.1f MB/s)"
-            .format(count, total / 1e6f, seconds(), total / 1e6f / seconds())
+    private fun release() {
+        callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        callback = null
     }
 
-    private fun sendFiles(out: DataOutputStream, input: DataInputStream, token: String, files: List<Item>) {
-        val list = files.map { it.name to it.size }
+    // ---------- Arquivos ----------
+    private class Outgoing(val uri: Uri, val path: String, val size: Long, val stamp: Long)
+
+    private inner class Meter(private val total: Long, private val count: Int) {
+        private var done = 0L
+        private var moved = 0L // bytes que de fato passaram pela rede
+        private var last = SystemClock.elapsedRealtime()
+        private var lastMoved = 0L
+        private var speed = 0f
+        private val start = last
+        var index = 0
+        var name = ""
+        val bytes get() = moved
+        val seconds get() = maxOf(SystemClock.elapsedRealtime() - start, 1L) / 1000f
+        fun skip(n: Long) { done += n; report(true) }
+        fun add(n: Int) { done += n; moved += n; report(false) }
+        private fun report(force: Boolean) {
+            val now = SystemClock.elapsedRealtime()
+            val dt = now - last
+            if (!force && dt < 200 && done < total) return
+            if (dt >= 200) {
+                val instant = (moved - lastMoved) / 1000f / dt
+                speed = if (speed == 0f) instant else speed * 0.7f + instant * 0.3f
+                last = now
+                lastMoved = moved
+            }
+            progress(Progress(if (total > 0) done.toFloat() / total else 1f, speed, done, total, index, count, name))
+        }
+        fun outcome(verb: String) = Outcome(true, verb,
+            "%d arquivo(s), %.1f MB em %.1f s (%.1f MB/s)".format(count, total / 1e6f, seconds, moved / 1e6f / seconds))
+    }
+
+    private fun record(sent: Boolean, peer: String, names: List<String>, meter: Meter, ok: Boolean) =
+        History.add(app, Entry(System.currentTimeMillis(), sent, peer, names.size, meter.bytes, meter.seconds, ok,
+            names.take(3).joinToString { it.substringAfterLast('/') }))
+
+    private fun realSize(uri: Uri, fallback: Long) = runCatching {
+        app.contentResolver.openFileDescriptor(uri, "r")!!.use { it.statSize }
+    }.getOrDefault(-1L).let { if (it >= 0) it else fallback }
+
+    // Pastas viram a lista dos seus arquivos, com o caminho relativo
+    private fun expand(items: List<Item>): List<Outgoing> {
+        val out = mutableListOf<Outgoing>()
+        items.forEach { item ->
+            if (item.size < 0) {
+                val root = File(item.uri.path!!)
+                root.walkTopDown().filter { it.isFile && it.length() > 0 }.forEach {
+                    val path = it.relativeTo(root.parentFile!!).invariantSeparatorsPath
+                    out += Outgoing(Uri.fromFile(it), path, it.length(), it.lastModified() / 1000)
+                    if (out.size > MAX_FILES) throw IOException("Mais de $MAX_FILES arquivos")
+                }
+            } else {
+                val size = realSize(item.uri, item.size) // o índice de mídia pode estar desatualizado
+                out += Outgoing(item.uri, item.name.replace('/', '_'), size, item.stamp)
+            }
+        }
+        if (out.isEmpty()) throw IOException("As pastas escolhidas estão vazias")
+        if (out.size > MAX_FILES) throw IOException("Mais de $MAX_FILES arquivos")
+        return out
+    }
+
+    private fun open(uri: Uri) = app.contentResolver.openInputStream(uri) ?: throw IOException("Arquivo inacessível")
+
+    private fun digest(source: InputStream, length: Long, hash: MessageDigest, buffer: ByteArray) {
+        var left = length
+        while (left > 0) {
+            val n = source.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+            if (n < 0) throw IOException("Arquivo mudou durante o envio")
+            hash.update(buffer, 0, n)
+            left -= n
+        }
+    }
+
+    private fun sendFiles(out: DataOutputStream, input: DataInputStream, token: String, items: List<Item>) {
+        status("Preparando os arquivos…")
+        val list = expand(items)
         out.writeUTF(token)
         out.writeUTF(me.name)
         out.writeUTF(me.avatar)
         out.writeInt(list.size)
-        list.forEach { out.writeUTF(it.first); out.writeLong(it.second) }
+        list.forEach { out.writeUTF(it.path); out.writeLong(it.size); out.writeLong(it.stamp) }
         out.flush()
-        status("Enviando para ${input.readUTF()}…")
-        val meter = Meter(list.sumOf { it.second })
+        val peer = input.readUTF()
+        status("Enviando para $peer…")
+        val meter = Meter(list.sumOf { it.size }, list.size)
         val buffer = ByteArray(CHUNK)
-        files.zip(list).forEach { (item, file) ->
-            val hash = MessageDigest.getInstance("SHA-256")
-            var left = file.second
-            (app.contentResolver.openInputStream(item.uri) ?: throw IOException("Arquivo inacessível")).use { source ->
-                while (left > 0) {
-                    val n = source.read(buffer, 0, minOf(left, CHUNK.toLong()).toInt())
-                    if (n < 0) throw IOException("Arquivo mudou durante o envio")
-                    out.write(buffer, 0, n)
-                    hash.update(buffer, 0, n)
-                    left -= n
-                    meter.add(n)
-                }
-            }
-            out.write(hash.digest())
-            out.flush()
-            if (!input.readBoolean()) throw IOException("${file.first} chegou corrompido")
-        }
-        status(meter.summary(list.size))
-    }
-
-    private fun receiveFiles(input: DataInputStream, out: DataOutputStream) {
-        val name = input.readUTF()
-        val avatar = input.readUTF()
-        val count = input.readInt()
-        require(count in 1..1000)
-        val list = List(count) { input.readUTF() to input.readLong() }
-        out.writeUTF(me.name)
-        out.flush()
-        qr(null)
-        status("Recebendo de $name…")
-        val meter = Meter(list.sumOf { it.second })
-        val buffer = ByteArray(CHUNK)
-        val resolver = app.contentResolver
-        list.forEach { (rawName, size) ->
-            val fileName = rawName.substringAfterLast('/').substringAfterLast('\\')
-            val type = MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, type ?: "application/octet-stream")
-                put(MediaStore.Downloads.RELATIVE_PATH, "Download/FluxSend")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IOException("Não foi possível salvar")
-            var ok = false
-            try {
-                val hash = MessageDigest.getInstance("SHA-256")
-                (resolver.openOutputStream(uri) ?: throw IOException("Não foi possível salvar")).use { target ->
-                    var left = size
+        var ok = false
+        try {
+            list.forEachIndexed { i, file ->
+                meter.index = i + 1
+                meter.name = file.path.substringAfterLast('/')
+                val have = input.readLong()
+                val theirs = if (have > 0) ByteArray(32).also { input.readFully(it) } else null
+                var hash = MessageDigest.getInstance("SHA-256")
+                var source = open(file.uri)
+                try {
+                    var from = 0L
+                    if (theirs != null && have <= file.size) {
+                        digest(source, have, hash, buffer)
+                        if ((hash.clone() as MessageDigest).digest().contentEquals(theirs)) from = have
+                        else { // o que está lá não é este arquivo: começa do zero
+                            source.close()
+                            source = open(file.uri)
+                            hash = MessageDigest.getInstance("SHA-256")
+                        }
+                    }
+                    out.writeLong(from)
+                    meter.skip(from)
+                    var left = file.size - from
                     while (left > 0) {
-                        val n = input.read(buffer, 0, minOf(left, CHUNK.toLong()).toInt())
-                        if (n < 0) throw EOFException("Conexão interrompida")
-                        target.write(buffer, 0, n)
+                        val n = source.read(buffer, 0, minOf(left, CHUNK.toLong()).toInt())
+                        if (n < 0) throw IOException("Arquivo mudou durante o envio")
+                        out.write(buffer, 0, n)
                         hash.update(buffer, 0, n)
                         left -= n
                         meter.add(n)
                     }
+                    if (source.read() >= 0) throw IOException("${meter.name} mudou de tamanho durante o envio")
+                } finally {
+                    source.close()
+                }
+                out.write(hash.digest())
+                out.flush()
+                if (!input.readBoolean()) throw IOException("${meter.name} chegou corrompido")
+            }
+            ok = true
+            runCatching { out.writeBoolean(true); out.flush() }
+        } finally {
+            record(true, peer, list.map { it.path }, meter, ok)
+        }
+        ended(meter.outcome("Enviado!"))
+    }
+
+    // Nada de "..", nomes vazios ou barras invertidas: o arquivo não sai de Download/FluxSend
+    private fun safe(path: String) = path.replace('\\', '/').split('/')
+        .filter { it.isNotBlank() && it != "." && it != ".." }
+        .ifEmpty { listOf("arquivo") }
+
+    private fun create(parts: List<String>): Uri {
+        val fileName = parts.last()
+        val type = MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, type ?: "application/octet-stream")
+            put(MediaStore.Downloads.RELATIVE_PATH,
+                (listOf("Download", "FluxSend") + parts.dropLast(1)).joinToString("/"))
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        return app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Não foi possível salvar")
+    }
+
+    private fun receiveFiles(input: DataInputStream, out: DataOutputStream) {
+        val name = input.readUTF()
+        input.readUTF() // avatar
+        val count = input.readInt()
+        require(count in 1..MAX_FILES)
+        val list = List(count) { Triple(input.readUTF(), input.readLong(), input.readLong()) }
+        require(list.all { it.second >= 0 })
+        out.writeUTF(me.name)
+        out.flush()
+        qr(null)
+        status("Recebendo de $name…")
+        val meter = Meter(list.sumOf { it.second }, count)
+        val buffer = ByteArray(CHUNK)
+        val resolver = app.contentResolver
+        val saved = app.getSharedPreferences("resume", 0) // o que já chegou, inteiro ou em parte
+        val seen = HashMap<String, Int>()
+        var ok = false
+        try {
+            list.forEachIndexed { i, (path, size, stamp) ->
+                val parts = safe(path)
+                meter.index = i + 1
+                meter.name = parts.last()
+                val base = "${parts.joinToString("/")}|$size|$stamp"
+                val key = "$base|${seen.merge(base, 1, Int::plus)}" // nomes repetidos no mesmo envio
+
+                var uri = saved.getString(key, null)?.let(Uri::parse)
+                var have = uri?.let { realSize(it, -1) } ?: -1L
+                if (have < 0 || have > size) { uri = null; have = 0 }
+                var hash = MessageDigest.getInstance("SHA-256")
+                if (have > 0) open(uri!!).use { digest(it, have, hash, buffer) }
+                out.writeLong(have)
+                if (have > 0) out.write((hash.clone() as MessageDigest).digest())
+                out.flush()
+
+                val from = input.readLong()
+                require(from == 0L || from == have)
+                if (from == 0L) {
+                    hash = MessageDigest.getInstance("SHA-256")
+                    if (uri != null && have < size) resolver.delete(uri, null, null) // parcial inútil
+                    uri = null
+                }
+                val target = uri ?: create(parts).also { saved.edit().putString(key, it.toString()).apply() }
+                meter.skip(from)
+                if (from < size || uri == null) {
+                    val pfd = resolver.openFileDescriptor(target, "rw") ?: throw IOException("Não foi possível salvar")
+                    ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { stream ->
+                        stream.channel.truncate(from)
+                        stream.channel.position(from)
+                        var left = size - from
+                        while (left > 0) {
+                            val n = input.read(buffer, 0, minOf(left, CHUNK.toLong()).toInt())
+                            if (n < 0) throw EOFException("Conexão interrompida")
+                            stream.write(buffer, 0, n)
+                            hash.update(buffer, 0, n)
+                            left -= n
+                            meter.add(n)
+                        }
+                    }
                 }
                 val expected = ByteArray(32).also { input.readFully(it) }
-                ok = expected.contentEquals(hash.digest())
-                out.writeBoolean(ok)
+                val good = expected.contentEquals(hash.digest())
+                if (!good) {
+                    resolver.delete(target, null, null)
+                    saved.edit().remove(key).apply()
+                } else resolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                out.writeBoolean(good)
                 out.flush()
-                if (!ok) throw IOException("$fileName chegou corrompido")
-            } finally {
-                if (ok) resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-                else resolver.delete(uri, null, null)
+                if (!good) throw IOException("${meter.name} chegou corrompido")
             }
+            ok = true
+            runCatching { input.readBoolean() } // espera o outro lado confirmar antes de fechar
+        } finally {
+            record(false, name, list.map { it.first }, meter, ok)
         }
-        status(meter.summary(count))
+        ended(meter.outcome("Recebido!"))
     }
 
     fun close() {
@@ -304,7 +457,7 @@ class Link(
         main.removeCallbacksAndMessages(null)
         runCatching { server?.close() }
         runCatching { current?.close() }
-        callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        release()
         channel?.let { p2p.removeGroup(it, null) }
     }
 }

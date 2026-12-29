@@ -10,8 +10,8 @@ android {
         applicationId = "com.fluxsend"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6"
+        versionCode = 7
+        versionName = "0.7"
     }
     // Usa a chave dos Secrets quando existir; senão, a de debug padrão
     val ks = System.getenv("KEYSTORE_FILE")
@@ -21,6 +21,8 @@ android {
         keyAlias = System.getenv("KEY_ALIAS")
         keyPassword = System.getenv("KEY_PASSWORD")
     }
+    // Release: a interface Compose fica bem mais rápida que no build de debug
+    buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("debug") }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
