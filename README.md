@@ -1,7 +1,7 @@
 # FluxSend
 
 Envia arquivos, pastas, fotos, vídeos, músicas e apps entre dois celulares Android, sem internet.
-Os dois aparelhos precisam da mesma versão (a 0.9 conversa com a 0.8, não com as anteriores).
+Os dois aparelhos precisam da mesma versão (1.0, 0.9 e 0.8 conversam entre si).
 
 ## Enviar ao GitHub (Debian no Termux)
 Crie antes um repositório vazio. Dentro da pasta FluxSend:
@@ -27,6 +27,13 @@ Sem isso, cada build usa uma chave diferente e é preciso desinstalar antes de a
 Em Settings > Secrets and variables > Actions, crie:
 KEYSTORE_BASE64 (conteúdo do .b64), KEYSTORE_PASSWORD, KEY_ALIAS (fluxsend) e KEY_PASSWORD (igual à do keystore).
 Guarde uma cópia do .jks e não o envie ao repositório.
+
+## Windows
+1. GitHub > Actions > Windows > Artifacts > FluxSend-windows. Extraia e abra FluxSend/FluxSend.exe.
+2. Permita o acesso em redes privadas se o Windows perguntar.
+3. No celular (1.0 ou mais novo), na mesma rede: Enviar, escolha e leia o QR do computador.
+
+Os arquivos chegam em Downloads/FluxSend do computador.
 
 ## Teste
 1. Instale nos dois celulares, com o Wi-Fi ligado (Android 10 a 12: ligue também a localização).

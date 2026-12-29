@@ -10,8 +10,8 @@ android {
         applicationId = "com.fluxsend"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9"
+        versionCode = 10
+        versionName = "1.0"
     }
     // Usa a chave dos Secrets quando existir; senão, a de debug padrão
     val ks = System.getenv("KEYSTORE_FILE")

@@ -177,23 +177,25 @@ class Link(
             val d = JSONObject(text)
             if (d.getInt("v") != 3) return fail("Atualize o FluxSend nos dois celulares")
             if (files.isEmpty()) return fail("Nenhum arquivo selecionado")
-            val spec = WifiNetworkSpecifier.Builder().setSsid(d.getString("s"))
-                .setWpa2Passphrase(d.getString("p")).build()
+            // QR de celular traz a rede Wi-Fi Direct; o do computador usa o Wi-Fi atual
+            val direct = d.has("s")
             val request = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .setNetworkSpecifier(spec).build()
+            if (direct) request.setNetworkSpecifier(WifiNetworkSpecifier.Builder().setSsid(d.getString("s"))
+                .setWpa2Passphrase(d.getString("p")).build())
             val cb = object : ConnectivityManager.NetworkCallback() {
                 private var started = false
                 override fun onAvailable(network: Network) {
                     if (!started) { started = true; transfer(network, d, files) }
                 }
                 override fun onLost(network: Network) { runCatching { current?.close() } }
-                override fun onUnavailable() = fail("Não foi possível conectar")
+                override fun onUnavailable() = fail(if (direct) "Não foi possível conectar"
+                    else "Ligue o Wi-Fi na mesma rede do computador")
             }
             callback = cb
-            status("Confirme a conexão no aviso do Android…")
-            cm.requestNetwork(request, cb, 60_000)
+            status(if (direct) "Confirme a conexão no aviso do Android…" else "Conectando ao computador…")
+            cm.requestNetwork(request.build(), cb, 60_000)
         } catch (e: Exception) {
             fail("QR inválido")
         }

@@ -93,7 +93,7 @@ A transferência roda separada da interface. As animações são reduzidas em ap
 - [x] **3. Vários e pastas:** manifesto, estrutura de pastas e retomada.
   - Pronto quando: uma transferência interrompida continua de onde parou.
 - [x] **4. Interface:** tema, animações e histórico.
-- [ ] **5. Windows:** app em Compose Desktop, na mesma rede local.
+- [x] **5. Windows:** app em Compose Desktop, na mesma rede local.
 
 ## 10. Meta de velocidade
 
