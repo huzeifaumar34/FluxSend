@@ -208,7 +208,7 @@ class MainActivity : ComponentActivity() {
                     }
                 } else {
                     RowCard(R.drawable.ic_person, Magenta, "Meu perfil", "Nome e avatar", "Editar") { editing = true }
-                    RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 0.5", "Transferência direta, sem internet") {}
+                    RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 0.6", "Transferência direta, sem internet") {}
                 }
             }
         }

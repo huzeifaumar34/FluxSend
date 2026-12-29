@@ -12,6 +12,11 @@ import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -86,6 +91,35 @@ private fun load(c: Context, tab: Int, filter: Int, folder: File): List<Item> {
     }
 }
 
+private val tabIcons = listOf(R.drawable.ic_folder, R.drawable.ic_video, R.drawable.ic_apps,
+    R.drawable.ic_photo, R.drawable.ic_music)
+private val tabColors = listOf(Cyan, Magenta, Lime, Pink, Amber)
+private val viewIcons = listOf(R.drawable.ic_grid, R.drawable.ic_cards, R.drawable.ic_list)
+private val sorts = listOf("Recentes", "Nome", "Maiores")
+
+@Composable
+private fun Tool(icon: Int, label: String, color: Color = Color.White, onClick: () -> Unit) =
+    Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Panel).clickable(onClick = onClick),
+        Alignment.Center) { Icon(painterResource(icon), label, Modifier.size(22.dp), tint = color) }
+
+@Composable
+private fun Chip(text: String, on: Boolean, color: Color, icon: Int? = null, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Row(Modifier.clip(shape).background(if (on) color else Panel).clickable(onClick = onClick)
+        .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        val ink = if (on) Night else Color.White
+        icon?.let { Icon(painterResource(it), null, Modifier.padding(end = 6.dp).size(18.dp), tint = ink) }
+        Text(text, color = ink, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun Mark(on: Boolean, color: Color, modifier: Modifier = Modifier) =
+    Box(modifier.size(26.dp).background(if (on) color else Color(0x99000000), CircleShape)
+        .border(2.dp, Color.White, CircleShape), Alignment.Center) {
+        if (on) Icon(painterResource(R.drawable.ic_check), "Selecionado", Modifier.size(16.dp), tint = Night)
+    }
+
 @Composable
 fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
     val context = LocalContext.current
@@ -93,61 +127,121 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
     var tab by remember { mutableIntStateOf(start) }
     var filter by remember { mutableIntStateOf(0) }
     var folder by remember { mutableStateOf(root) }
+    var sort by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf<String?>(null) }
+    val views = remember { mutableStateMapOf(0 to 2, 1 to 1, 2 to 0, 3 to 0, 4 to 2) }
     val chosen = remember { mutableStateMapOf<Uri, Item>() }
     val loaded by produceState<List<Item>?>(null, tab, filter, folder) {
         value = null
         value = withContext(Dispatchers.IO) { runCatching { load(context, tab, filter, folder) }.getOrDefault(emptyList()) }
     }
+    val list = loaded?.filter { it.name.contains(query.orEmpty(), true) }?.let { l ->
+        when (sort) {
+            1 -> l.sortedWith(compareBy({ it.size >= 0 }, { it.name.lowercase() }))
+            2 -> l.sortedWith(compareBy<Item> { it.size >= 0 }.thenByDescending { it.size })
+            else -> l
+        }
+    }
+    val view = views[tab] ?: 0
+    val color = tabColors[tab]
     val browsing = tab == 0 && filter == 0
-    BackHandler { if (browsing && folder != root) folder = folder.parentFile ?: root else onBack() }
+    BackHandler {
+        if (query != null) query = null
+        else if (browsing && folder != root) folder = folder.parentFile ?: root
+        else onBack()
+    }
+    fun toggle(item: Item) {
+        if (item.size < 0) { folder = File(item.uri.path!!); query = null }
+        else if (item.uri in chosen) chosen.remove(item.uri)
+        else if (item.size > 0 && chosen.size < 1000) chosen[item.uri] = item
+    }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFF070B1F)).safeDrawingPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onBack) { Text("Voltar", color = Color(0xFF00E5FF)) }
-            Text("Selecionar arquivos", color = Color.White, fontSize = 20.sp)
+    Column(Modifier.fillMaxSize().background(Night).safeDrawingPadding()) {
+        Row(Modifier.padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Tool(R.drawable.ic_back, "Voltar", onClick = onBack)
+            Text("Selecionar", Modifier.weight(1f), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+            Tool(R.drawable.ic_search, "Buscar", color) { query = if (query == null) "" else null }
+            Tool(viewIcons[view], "Mudar vista", color) { views[tab] = (view + 1) % 3 }
         }
-        ScrollableTabRow(tab, containerColor = Panel, contentColor = Cyan, edgePadding = 0.dp) {
-            tabs.forEachIndexed { i, name -> Tab(tab == i, { tab = i }, text = { Text(name, color = Color.White) }) }
+        query?.let { q ->
+            OutlinedTextField(q, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                placeholder = { Text("Buscar pelo nome") }, singleLine = true, shape = RoundedCornerShape(18.dp))
         }
-        if (tab == 0) Row(Modifier.horizontalScroll(rememberScrollState())) {
-            filters.forEachIndexed { i, name ->
-                TextButton({ filter = i }) { Text(name, color = if (filter == i) Color(0xFFD04BFF) else Color.Gray) }
+        LazyRow(state = rememberLazyListState(), contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val order = listOf(3, 1, 4, 2, 0).sortedBy { if (it == start) 0 else 1 }
+            items(order) { i -> Chip(tabs[i], tab == i, tabColors[i], tabIcons[i]) { tab = i; query = null } }
+        }
+        if (tab == 0) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            Arrangement.spacedBy(8.dp)) {
+            filters.forEachIndexed { i, name -> Chip(name, filter == i, Cyan) { filter = i } }
+        }
+        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (browsing) folder.name.takeIf { folder != root } ?: "Memória interna"
+                else "${list?.size ?: 0} itens", Modifier.weight(1f), color = Color.Gray, maxLines = 1)
+            TextButton({ sort = (sort + 1) % 3 }) {
+                Icon(painterResource(R.drawable.ic_sort), null, Modifier.size(16.dp), tint = color)
+                Text(" ${sorts[sort]}", color = color)
             }
+            val files = list.orEmpty().filter { it.size > 0 }
+            val all = files.isNotEmpty() && files.all { it.uri in chosen }
+            TextButton({
+                if (all) files.forEach { chosen.remove(it.uri) }
+                else files.forEach { if (chosen.size < 1000) chosen[it.uri] = it }
+            }) { Text(if (all) "Limpar" else "Marcar tudo", color = color) }
         }
-        val grid = tab in 1..3
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val list = loaded
-            if (list == null) CircularProgressIndicator()
-            else if (list.isEmpty()) Text("Nada por aqui", color = Color.Gray)
-            else key(tab, filter, folder) {
-                LazyVerticalGrid(GridCells.Fixed(if (grid) 3 else 1), Modifier.fillMaxSize()) {
-                    items(list) { item ->
+        Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+            if (list == null) CircularProgressIndicator(color = color)
+            else if (list.isEmpty()) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconBadge(tabIcons[tab], color, 88.dp)
+                Text("Nada por aqui", Modifier.padding(12.dp), color = Color.Gray)
+            }
+            else key(tab, filter, folder, view) {
+                LazyVerticalGrid(GridCells.Fixed(if (view == 0) 3 else if (view == 1) 2 else 1), Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(list, key = { it.uri.toString() }) { item ->
                         val marked = item.uri in chosen
-                        val click = Modifier.clickable {
-                            if (item.size < 0) folder = File(item.uri.path!!)
-                            else if (marked) chosen.remove(item.uri)
-                            else if (item.size > 0 && chosen.size < 1000) chosen[item.uri] = item
-                        }.background(if (marked) Color(0x5500E5FF) else Color.Transparent).padding(8.dp)
+                        val shape = RoundedCornerShape(20.dp)
+                        val card = Modifier.clip(shape).background(Panel)
+                            .border(if (marked) 2.5.dp else 1.dp, if (marked) color else Color(0x22FFFFFF), shape)
+                            .clickable { toggle(item) }
+                        val title = item.name.removeSuffix(if (tab == 2) ".apk" else "")
                         val info = if (item.size < 0) "Pasta" else Formatter.formatShortFileSize(context, item.size)
-                        if (grid) Column(click, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Thumb(item, Modifier.size(96.dp))
-                            Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(info, color = Color.Gray, fontSize = 12.sp)
-                        } else Row(click, verticalAlignment = Alignment.CenterVertically) {
-                            Thumb(item, Modifier.size(48.dp))
+                        if (view == 2) Row(card.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Thumb(item, Modifier.size(54.dp))
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.Bold)
                                 Text(info, color = Color.Gray, fontSize = 12.sp)
                             }
-                            if (item.size >= 0) Checkbox(marked, null)
+                            if (item.size >= 0) Mark(marked, color)
+                        } else Column(card) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(if (tab == 1 && view == 1) 1.3f else 1f)) {
+                                Thumb(item, Modifier.fillMaxSize().padding(if (tab == 2) 16.dp else 0.dp))
+                                if (item.size >= 0) Mark(marked, color, Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp))
+                            }
+                            Column(Modifier.padding(8.dp)) {
+                                Text(title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                                Text(info, color = color, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().background(Color(0xFF10163A)).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${chosen.size} selecionado(s)", Modifier.weight(1f), color = Color.White)
-            Button({ onNext(chosen.values.toList()) }, enabled = chosen.isNotEmpty()) { Text("Avançar") }
+        val total = chosen.values.sumOf { it.size }
+        Row(Modifier.padding(12.dp).fillMaxWidth().background(Panel, RoundedCornerShape(26.dp))
+            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(26.dp)).padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("${chosen.size} selecionado(s)", color = Color.White, fontWeight = FontWeight.Bold)
+                Text(Formatter.formatShortFileSize(context, total), color = color, fontSize = 13.sp)
+            }
+            Button({ onNext(chosen.values.toList()) }, enabled = chosen.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Night)) {
+                Text("Avançar", fontWeight = FontWeight.Black)
+            }
         }
     }
 }
