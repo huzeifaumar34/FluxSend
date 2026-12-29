@@ -15,7 +15,7 @@ App de transferência de arquivos entre aparelhos próximos, sem internet, com f
 | Desenvolvimento | Debian no Termux |
 | Build | GitHub Actions |
 
-**Conteúdo suportado:** arquivos, pastas (mantendo a estrutura), fotos, músicas e vídeos.
+**Conteúdo suportado:** arquivos, pastas (mantendo a estrutura), fotos, músicas, vídeos e apps.
 
 ## 2. Fluxo de uso
 
@@ -29,6 +29,7 @@ App de transferência de arquivos entre aparelhos próximos, sem internet, com f
 
 - Receptor: `WifiP2pManager.createGroup`, pedindo a banda de 5 GHz. Se falhar, usa 2,4 GHz e avisa o usuário.
 - Emissor: conecta com `WifiNetworkSpecifier` e vincula o socket a essa rede.
+- **Windows:** o PC e o celular usam a rede local existente; o QR não leva SSID nem senha.
 - **Conteúdo do QR:** versão do protocolo, SSID, senha, IP, porta, token da sessão e impressão digital do certificado.
 
 ## 4. Protocolo de transferência
@@ -49,7 +50,7 @@ Independente do tipo de conexão, para ser reaproveitado no Windows.
 ## 5. Telas
 
 1. Início (Enviar / Receber)
-2. Seleção (abas: Arquivos, Pastas, Fotos, Músicas, Vídeos)
+2. Seleção (abas: Arquivos, Vídeos, Apps, Fotos, Músicas), com reprodutor no toque longo
 3. QR (mostrar ou escanear)
 4. Transferência
 5. Resumo
@@ -80,7 +81,7 @@ A transferência roda separada da interface. As animações são reduzidas em ap
 
 ## 8. Build e assinatura
 
-- `git push` no GitHub dispara o workflow, que gera o APK como artefato.
+- O GitHub Actions compila o APK e o programa do Windows; a `main` publica em Releases.
 - A chave de assinatura fica nos Secrets do GitHub (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`).
 - A chave **nunca** vai para o repositório. Guarde uma cópia de segurança dela.
 
@@ -94,6 +95,9 @@ A transferência roda separada da interface. As animações são reduzidas em ap
   - Pronto quando: uma transferência interrompida continua de onde parou.
 - [x] **4. Interface:** tema, animações e histórico.
 - [x] **5. Windows:** app em Compose Desktop, na mesma rede local.
+
+Ainda por fazer do visual: a expansão dos orbes para a próxima tela e a montagem do QR com partículas.
+As etapas estão implementadas; faltam os testes em aparelhos reais.
 
 ## 10. Meta de velocidade
 
