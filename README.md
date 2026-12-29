@@ -1,7 +1,7 @@
 # FluxSend
 
 Envia arquivos, pastas, fotos, vídeos, músicas e apps entre dois celulares Android, sem internet.
-Os dois aparelhos precisam da mesma versão (a 0.8 não conversa com as anteriores).
+Os dois aparelhos precisam da mesma versão (a 0.9 conversa com a 0.8, não com as anteriores).
 
 ## Enviar ao GitHub (Debian no Termux)
 Crie antes um repositório vazio. Dentro da pasta FluxSend:
@@ -34,4 +34,5 @@ Guarde uma cópia do .jks e não o envie ao repositório.
 3. Para testar a retomada: desligue o Wi-Fi do emissor no meio de um arquivo grande, religue e toque em "Tentar de novo".
 
 Toque e segure um vídeo ou música para reproduzir. APKs recebidos têm botão Instalar (também no Histórico).
+A transferência continua em segundo plano, com o progresso na notificação.
 Pastas vazias não são recriadas. Os arquivos chegam em Download/FluxSend.

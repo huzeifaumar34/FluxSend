@@ -50,13 +50,11 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
-    private var link: Link? = null
-    private var status by mutableStateOf("")
-    private var code by mutableStateOf<String?>(null)
-    private var busy by mutableStateOf(false)
-    private var progress by mutableStateOf<Progress?>(null)
-    private var outcome by mutableStateOf<Outcome?>(null)
-    private var lastQr: String? = null // só no emissor, para "Tentar de novo"
+    private val busy get() = Session.busy
+    private val status get() = Session.status
+    private val code get() = Session.code
+    private val progress get() = Session.progress
+    private val outcome get() = Session.outcome
     private var profile by mutableStateOf<Profile?>(null)
     private var editing by mutableStateOf(false)
     private var picking by mutableStateOf<Int?>(null)
@@ -81,45 +79,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun start(): Link {
-        link?.close()
-        busy = true
-        code = null
-        progress = null
-        outcome = null
-        status = ""
-        // Avisos atrasados de uma conexão antiga são ignorados
-        var mine: Link? = null
-        fun ui(block: () -> Unit) = runOnUiThread { if (link === mine && mine != null) block() }
-        return Link(this, { s -> ui { status = s } }, { q -> ui { code = q } }, profile!!,
-            { p -> ui { progress = p } }, { o -> ui { outcome = o; code = null } })
-            .also { mine = it; link = it }
-    }
+    override fun onStart() { super.onStart(); Session.visible = true }
+    override fun onStop() { Session.visible = false; super.onStop() }
 
-    private fun send(qr: String) {
-        lastQr = qr
-        start().send(qr, Selection.load(this))
-    }
-
-    private fun reset() {
-        link?.close(); link = null; busy = false; code = null; status = ""; progress = null
-        outcome = null; lastQr = null
-    }
-
-    override fun onDestroy() { link?.close(); super.onDestroy() }
+    private fun reset() = Session.reset()
 
     @Composable
     private fun Screen() {
         var sending by rememberSaveable { mutableStateOf(false) }
         val scanner = rememberLauncherForActivityResult(ScanContract()) { r ->
-            r.contents?.let { send(it) }
+            r.contents?.let { Session.send(this, it) }
         }
         val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
             when {
-                r.values.any { !it } -> status = "Permissão negada"
+                r.any { (name, ok) -> !ok && name != Manifest.permission.POST_NOTIFICATIONS } ->
+                    toast("Permissão negada. Ative-a nas configurações do app.")
                 sending -> scanner.launch(ScanOptions().setPrompt("Aponte para o QR")
                     .setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false))
-                else -> start().receive()
+                else -> Session.receive(this)
             }
         }
         fun ask(send: Boolean) {
@@ -127,6 +104,7 @@ class MainActivity : ComponentActivity() {
             val list = if (Build.VERSION.SDK_INT >= 33) mutableListOf(Manifest.permission.NEARBY_WIFI_DEVICES)
             else mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             if (send) list.add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS) // opcional
             permissions.launch(list.toTypedArray())
         }
         var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -227,7 +205,7 @@ class MainActivity : ComponentActivity() {
                             1 -> HistoryList()
                             else -> {
                                 RowCard(R.drawable.ic_person, Magenta, "Meu perfil", "Nome e avatar", "Editar") { editing = true }
-                                RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 0.8", "Transferência direta, sem internet") {}
+                                RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 0.9", "Transferência direta, sem internet") {}
                             }
                         }
                     }
@@ -317,8 +295,8 @@ class MainActivity : ComponentActivity() {
                 Text(end.title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Black)
                 Text(end.detail, color = Color.LightGray, textAlign = TextAlign.Center)
                 end.apps.forEach { AppRow(it) }
-                val again = lastQr
-                if (!end.ok && again != null) Button({ send(again) }) { Text("Tentar de novo") }
+                val again = Session.lastQr
+                if (!end.ok && again != null) Button({ Session.send(this@MainActivity, again) }) { Text("Tentar de novo") }
                 Button({ reset() }) { Text(if (end.ok) "Concluir" else "Voltar") }
                 return
             }

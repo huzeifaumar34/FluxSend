@@ -54,11 +54,14 @@ class Link(
     private var callback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var closed = false
     @Volatile private var current: Socket? = null
+    @Volatile private var latest: Socket? = null
+    @Volatile private var finished = false
+    private val turn = Any()
 
     // ---------- Receptor ----------
     fun receive() {
         status("Abrindo o portal…")
-        val ch = p2p.initialize(app, Looper.getMainLooper(), null) ?: return status("Wi-Fi Direct indisponível")
+        val ch = p2p.initialize(app, Looper.getMainLooper(), null) ?: return fail("Wi-Fi Direct indisponível")
         channel = ch
         val ssid = "DIRECT-fx-${random(6)}"
         val pass = random(16)
@@ -83,7 +86,7 @@ class Link(
                 } else if (band == WifiP2pConfig.GROUP_OWNER_BAND_5GHZ) {
                     status("5 GHz indisponível, tentando outra banda…")
                     create(ch, ssid, pass, WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
-                } else status("Falha ao criar o grupo ($reason). Desligue o hotspot, reinicie o Wi-Fi e tente de novo.")
+                } else fail("Falha ao criar o grupo ($reason). Desligue o hotspot, reinicie o Wi-Fi e tente de novo.")
             }
         })
     }
@@ -94,7 +97,7 @@ class Link(
             when {
                 group != null -> serve(ssid, pass)
                 tries > 0 -> main.postDelayed({ waitGroup(ch, ssid, pass, tries - 1) }, 300)
-                else -> status("O grupo não ficou pronto. Tente de novo.")
+                else -> fail("O grupo não ficou pronto. Tente de novo.")
             }
         }
     }
@@ -125,39 +128,45 @@ class Link(
                 .put("f", sha256(store.getCertificate(ALIAS).encoded)).toString()
             qr(data)
             status("Peça para o outro celular escanear")
-            var done = false
-            while (!done && !closed) {
-                val c = s.accept()
-                current = c
-                var authed = false
-                try {
-                    c.use {
-                        it.soTimeout = 15_000
-                        val input = DataInputStream(BufferedInputStream(it.getInputStream(), CHUNK))
-                        if (input.readUTF() == token) {
-                            authed = true
-                            it.soTimeout = TIMEOUT
-                            receiveFiles(input, DataOutputStream(it.getOutputStream()))
-                            done = true
-                        }
-                    }
-                } catch (e: Exception) {
-                    if (authed && !closed) { // mantém o portal aberto para retomar
-                        progress(null)
-                        qr(data)
-                        status((if (e is NoSpace) "${e.message}. Libere espaço" else "Transferência interrompida") +
-                            ". No outro celular, toque em \"Tentar de novo\".")
-                    }
-                }
-            }
-            if (done) {
-                runCatching { s.close() }
-                main.postDelayed({ channel?.let { p2p.removeGroup(it, null) } }, 1500)
+            // Cada conexão tem a sua thread: uma nova tentativa derruba a antiga, que ficou presa
+            while (!finished && !closed) {
+                val c = try { s.accept() } catch (e: IOException) { if (finished) break else throw e }
+                Thread { handle(c, token, data, s) }.start()
             }
         } catch (e: Exception) {
             if (!closed) fail(e.message)
         }
     }.start()
+
+    private fun handle(c: Socket, token: String, data: String, s: ServerSocket) {
+        var authed = false
+        try {
+            c.use {
+                it.soTimeout = 15_000
+                val input = DataInputStream(BufferedInputStream(it.getInputStream(), CHUNK))
+                if (input.readUTF() != token) return
+                authed = true
+                it.soTimeout = TIMEOUT
+                latest = c
+                runCatching { current?.close() }
+                synchronized(turn) {
+                    if (latest !== c || finished || closed) return
+                    current = c
+                    receiveFiles(input, DataOutputStream(it.getOutputStream()))
+                    finished = true
+                }
+                runCatching { s.close() }
+                main.postDelayed({ channel?.let { ch -> p2p.removeGroup(ch, null) } }, 1500)
+            }
+        } catch (e: Exception) {
+            if (authed && latest === c && !closed && !finished) { // mantém o portal aberto para retomar
+                progress(null)
+                qr(data)
+                status((if (e is NoSpace) "${e.message}. Libere espaço" else "Transferência interrompida") +
+                    ". No outro celular, toque em \"Tentar de novo\".")
+            }
+        }
+    }
 
     private fun fail(message: String?) =
         ended(Outcome(false, "Não deu certo", message ?: "Conexão interrompida"))
@@ -192,6 +201,8 @@ class Link(
 
     private fun transfer(network: Network, d: JSONObject, files: List<Item>) = Thread {
         try {
+            status("Preparando os arquivos…")
+            val list = expand(files)
             val trust = object : X509TrustManager {
                 override fun checkClientTrusted(c: Array<X509Certificate>, a: String) =
                     throw CertificateException()
@@ -209,7 +220,7 @@ class Link(
             (tls.socketFactory.createSocket(raw, d.getString("h"), d.getInt("o"), true) as SSLSocket).use {
                 it.startHandshake()
                 sendFiles(DataOutputStream(it.outputStream), DataInputStream(it.inputStream),
-                    d.getString("t"), files)
+                    d.getString("t"), list)
             }
         } catch (e: Exception) {
             if (!closed) fail(e.message)
@@ -307,9 +318,7 @@ class Link(
         }
     }
 
-    private fun sendFiles(out: DataOutputStream, input: DataInputStream, token: String, items: List<Item>) {
-        status("Preparando os arquivos…")
-        val list = expand(items)
+    private fun sendFiles(out: DataOutputStream, input: DataInputStream, token: String, list: List<Outgoing>) {
         out.writeUTF(token)
         out.writeUTF(me.name)
         out.writeUTF(me.avatar)
@@ -495,8 +504,13 @@ class Link(
     fun close() {
         closed = true
         main.removeCallbacksAndMessages(null)
-        runCatching { server?.close() }
-        runCatching { current?.close() }
+        // Fechar um socket TLS usa a rede, o que o Android proíbe na thread da tela
+        val listening = server
+        val open = current
+        Thread {
+            runCatching { listening?.close() }
+            runCatching { open?.close() }
+        }.start()
         release()
         channel?.let { p2p.removeGroup(it, null) }
     }
