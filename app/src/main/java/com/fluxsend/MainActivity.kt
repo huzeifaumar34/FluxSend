@@ -11,6 +11,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import android.graphics.Bitmap
 import android.net.Uri
+import android.location.LocationManager
+import android.net.wifi.WifiManager
+import kotlinx.coroutines.delay
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.os.Build
@@ -37,12 +40,6 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-
-private val Night = Color(0xFF070B1F)
-private val Panel = Color(0xFF10163A)
-private val Cyan = Color(0xFF00E5FF)
-private val Magenta = Color(0xFFD04BFF)
-private val Lime = Color(0xFF6CFF8F)
 
 class MainActivity : ComponentActivity() {
     private var link: Link? = null
@@ -114,11 +111,12 @@ class MainActivity : ComponentActivity() {
         }
         var tab by remember { mutableIntStateOf(0) }
         var menu by remember { mutableStateOf(false) }
+        var need by remember { mutableStateOf<Boolean?>(null) } // true = enviar
         val storage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { access = it }
         fun pick(start: Int = 0) { picking = start }
         val pickTab = picking
         if (pickTab != null) {
-            if (access) Picker(pickTab, { picking = null }) { selected = it; picking = null; ask(true) }
+            if (access) Picker(pickTab, { picking = null }) { selected = it; picking = null; need = true }
             else {
                 BackHandler { picking = null }
                 Column(
@@ -137,131 +135,135 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        val sendMode = need
+        if (sendMode != null) {
+            val wifi = remember { applicationContext.getSystemService(WifiManager::class.java) }
+            val gps = remember { getSystemService(LocationManager::class.java) }
+            var wifiOn by remember { mutableStateOf(wifi.isWifiEnabled) }
+            var gpsOn by remember { mutableStateOf(gps.isLocationEnabled) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    wifiOn = wifi.isWifiEnabled
+                    gpsOn = gps.isLocationEnabled
+                    if (wifiOn && (sendMode || gpsOn)) { need = null; ask(sendMode); break }
+                    delay(700)
+                }
+            }
+            BackHandler { need = null }
+            Page {
+                Text("Quase lá", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Black)
+                Text("Ligue o que falta para abrir o portal.", color = Color.LightGray)
+                RowCard(R.drawable.ic_wifi, if (wifiOn) Lime else Cyan, "Wi-Fi",
+                    if (wifiOn) "Ligado" else "Necessário para a conexão direta", if (wifiOn) "OK" else "Ativar") {
+                    startActivity(Intent(Settings.Panel.ACTION_WIFI))
+                }
+                if (!sendMode) RowCard(R.drawable.ic_location, if (gpsOn) Lime else Magenta, "Localização (GPS)",
+                    if (gpsOn) "Ligada" else "Ajuda o Android a criar o grupo", if (gpsOn) "OK" else "Ativar") {
+                    startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+                OutlinedButton({ need = null }) { Text("Cancelar", color = Cyan) }
+            }
+            return
+        }
         BackHandler(busy) { reset() }
-        Scaffold(
-            containerColor = Night,
-            bottomBar = {
-                if (!busy) NavigationBar(containerColor = Panel) {
-                    listOf("Início" to R.drawable.ic_home, "Eu" to R.drawable.ic_person).forEachIndexed { i, (name, icon) ->
-                        NavigationBarItem(
-                            selected = tab == i, onClick = { tab = i },
-                            icon = { Icon(painterResource(icon), null) }, label = { Text(name) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Cyan, selectedTextColor = Cyan, indicatorColor = Night,
-                                unselectedIconColor = Color.Gray, unselectedTextColor = Color.Gray),
-                        )
-                    }
+        if (busy) Page { Connection() }
+        else Scaffold(containerColor = Night, bottomBar = {
+            NavigationBar(containerColor = Panel) {
+                listOf("Início" to R.drawable.ic_home, "Eu" to R.drawable.ic_person).forEachIndexed { i, (name, icon) ->
+                    NavigationBarItem(tab == i, { tab = i },
+                        icon = { Icon(painterResource(icon), null) }, label = { Text(name) },
+                        colors = NavigationBarItemDefaults.colors(selectedIconColor = Night, selectedTextColor = Cyan,
+                            indicatorColor = Cyan, unselectedIconColor = Color.Gray, unselectedTextColor = Color.Gray))
                 }
-            },
-        ) { pad ->
-            Column(
-                Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
+            }
+        }) { pad ->
+            Page(Modifier.padding(pad)) {
+                val me = profile ?: return@Page
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("FluxSend", Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Black,
-                        color = Color.White)
-                    if (!busy) Box {
-                        TextButton({ menu = true }) { Text("+", color = Cyan, fontSize = 32.sp) }
-                        DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text("Escanear código QR") }, { menu = false; pick() })
-                            listOf("Convidar", "Conectar ao PC", "Clonar telefone", "Compartilhar em grupo").forEach {
-                                DropdownMenuItem({ Text("$it (em breve)") }, { menu = false; toast("$it: em breve") })
-                            }
-                        }
+                    Avatar(me.avatar, 52.dp, Modifier.clickable { editing = true })
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text("FluxSend", color = Cyan, fontWeight = FontWeight.Bold)
+                        Text(me.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
                     }
                 }
-                when {
-                    busy -> {
-                        code?.let { text ->
-                            val image = remember(text) { qrImage(text) }
-                            Box(Modifier.neon(Magenta).padding(14.dp)) {
-                                Image(image, "QR de conexão", Modifier.size(260.dp))
-                            }
-                        }
-                        Text(status, color = Color.White, textAlign = TextAlign.Center)
-                        percent?.let { p ->
-                            Text("%.1f MB/s".format(speed), color = Cyan, fontSize = 36.sp, fontWeight = FontWeight.Black)
-                            LinearProgressIndicator({ p }, Modifier.fillMaxWidth().height(10.dp), color = Magenta)
-                            Text("${(p * 100).toInt()}%", color = Color.White)
-                        }
-                        OutlinedButton({ reset() }) { Text("Voltar", color = Cyan) }
+                if (tab == 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        BigCard("Enviar", "Escolha e escaneie", R.drawable.ic_send,
+                            listOf(Color(0xFF00B8D9), Color(0xFF2A3FD6)), Modifier.weight(1f)) { pick() }
+                        BigCard("Receber", "Mostre seu QR", R.drawable.ic_receive,
+                            listOf(Color(0xFFB13BEA), Color(0xFF4A1FB8)), Modifier.weight(1f)) { need = false }
                     }
-                    tab == 0 -> {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            Orb("Enviar", R.drawable.ic_send, Cyan) { pick() }
-                            Orb("Receber", R.drawable.ic_receive, Magenta) { ask(false) }
-                            Orb("Arquivos", R.drawable.ic_folder, Lime) { pick(0) }
-                        }
-                        if (status.isNotEmpty()) Text(status, color = Color.White)
-                        Storage()
-                        Card("Recebidos", "Toque para abrir os downloads", Cyan) {
-                            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
-                                .onFailure { toast("Não foi possível abrir") }
-                        }
+                    Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp)).padding(vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly) {
+                        Category("Fotos", R.drawable.ic_photo, Pink) { pick(3) }
+                        Category("Vídeos", R.drawable.ic_video, Magenta) { pick(1) }
+                        Category("Músicas", R.drawable.ic_music, Amber) { pick(4) }
+                        Category("Apps", R.drawable.ic_apps, Lime) { pick(2) }
+                        Category("Arquivos", R.drawable.ic_folder, Cyan) { pick(0) }
                     }
-                    else -> {
-                        profile?.let {
-                            Card("${it.avatar} ${it.name}", "Toque para trocar nome ou avatar", Magenta) { editing = true }
-                        }
-                        Card("FluxSend 0.4", "Transferência direta, sem internet", Cyan) {}
+                    Storage()
+                    RowCard(R.drawable.ic_receive, Lime, "Recebidos", "Download/FluxSend", "Abrir") {
+                        runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+                            .onFailure { toast("Não foi possível abrir") }
                     }
+                } else {
+                    RowCard(R.drawable.ic_person, Magenta, "Meu perfil", "Nome e avatar", "Editar") { editing = true }
+                    RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 0.5", "Transferência direta, sem internet") {}
                 }
             }
         }
     }
 
-    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
-
-    private fun Modifier.neon(color: Color): Modifier {
-        val shape = RoundedCornerShape(22.dp)
-        return shadow(14.dp, shape, ambientColor = color, spotColor = color)
-            .background(Panel, shape).border(1.5.dp, color, shape)
-    }
+    @Composable
+    private fun Page(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) = Column(
+        Modifier.fillMaxSize().background(Night).then(modifier).safeDrawingPadding()
+            .verticalScroll(rememberScrollState()).padding(20.dp),
+        Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally, content,
+    )
 
     @Composable
-    private fun Card(title: String, detail: String, color: Color, onClick: () -> Unit) {
-        Column(Modifier.fillMaxWidth().neon(color).clickable(onClick = onClick).padding(18.dp)) {
-            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text(detail, color = Color.LightGray)
+    private fun Category(label: String, icon: Int, color: Color, onClick: () -> Unit) =
+        Column(Modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+            IconBadge(icon, color, 50.dp)
+            Text(label, color = Color.White, fontSize = 12.sp)
         }
+
+    @Composable
+    private fun Connection() {
+        val pulse by rememberInfiniteTransition(label = "pulso").animateFloat(
+            0.92f, 1.08f, infiniteRepeatable(tween(1200), RepeatMode.Reverse), label = "pulso")
+        val qrText = code
+        val p = percent
+        if (qrText != null) {
+            val image = remember(qrText) { qrImage(qrText) }
+            Box(Modifier.background(Color.White, RoundedCornerShape(28.dp)).padding(12.dp)) {
+                Image(image, "QR de conexão", Modifier.size(260.dp))
+            }
+        } else if (p != null) Box(Modifier.size(240.dp), Alignment.Center) {
+            CircularProgressIndicator({ p }, Modifier.fillMaxSize(), color = Magenta, strokeWidth = 16.dp, trackColor = Panel)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("%.1f".format(speed), color = Cyan, fontSize = 48.sp, fontWeight = FontWeight.Black)
+                Text("MB/s  ${(p * 100).toInt()}%", color = Color.White)
+            }
+        } else Box(Modifier.size(200.dp).scale(pulse).border(3.dp, Cyan, CircleShape), Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_bolt), null, Modifier.size(80.dp), tint = Cyan)
+        }
+        Text(status, color = Color.White, textAlign = TextAlign.Center, fontSize = 17.sp)
+        OutlinedButton({ reset() }) { Text("Voltar", color = Cyan) }
     }
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
     @Composable
     private fun Storage() {
         val stat = remember { StatFs(Environment.getDataDirectory().path) }
         val used = 1f - stat.availableBytes.toFloat() / stat.totalBytes
-        Row(Modifier.fillMaxWidth().neon(Magenta).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val line = Stroke(8.dp.toPx(), cap = StrokeCap.Round)
-                    drawArc(Color.DarkGray, 0f, 360f, false, style = line)
-                    drawArc(Magenta, -90f, 360f * used, false, style = line)
-                }
-                Text("${(used * 100).toInt()}%", color = Color.White)
-            }
-            Column(Modifier.padding(start = 18.dp)) {
-                Text("Disponível %.2f GB".format(stat.availableBytes / 1e9), color = Color.White,
-                    fontWeight = FontWeight.Bold)
-                Text("Total %.2f GB".format(stat.totalBytes / 1e9), color = Color.LightGray)
-            }
-        }
-    }
-
-    @Composable
-    private fun Orb(label: String, icon: Int, color: Color, onClick: () -> Unit) {
-        val scale by rememberInfiniteTransition(label = label).animateFloat(
-            0.95f, 1.05f, infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "respiro",
-        )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                Modifier.size(84.dp).scale(scale).shadow(18.dp, CircleShape, ambientColor = color, spotColor = color)
-                    .background(Panel, CircleShape).border(2.5.dp, color, CircleShape)
-                    .clip(CircleShape).clickable(onClick = onClick),
-                contentAlignment = Alignment.Center,
-            ) { Icon(painterResource(icon), label, Modifier.size(36.dp), tint = color) }
-            Text(label, Modifier.padding(top = 10.dp), color = Color.White, fontWeight = FontWeight.Bold)
+        Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp)).padding(18.dp)) {
+            Text("Armazenamento  ${(used * 100).toInt()}% usado", color = Color.White, fontWeight = FontWeight.Bold)
+            LinearProgressIndicator({ used }, Modifier.fillMaxWidth().padding(vertical = 12.dp).height(10.dp),
+                color = Magenta, trackColor = Night)
+            Text("%.2f GB livres de %.2f GB".format(stat.availableBytes / 1e9, stat.totalBytes / 1e9),
+                color = Color.LightGray, fontSize = 13.sp)
         }
     }
 

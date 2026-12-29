@@ -67,17 +67,20 @@ class Link(
         p2p.removeGroup(ch, next)
     }
 
-    private fun create(ch: WifiP2pManager.Channel, ssid: String, pass: String, band: Int) {
+    private fun create(ch: WifiP2pManager.Channel, ssid: String, pass: String, band: Int, tries: Int = 3) {
         if (closed) return
         val config = WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
             .setGroupOperatingBand(band).build()
         p2p.createGroup(ch, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() = waitGroup(ch, ssid, pass, 20)
             override fun onFailure(reason: Int) {
-                if (band == WifiP2pConfig.GROUP_OWNER_BAND_5GHZ) {
+                if (reason == WifiP2pManager.BUSY && tries > 0) { // Wi-Fi ainda ligando
+                    p2p.removeGroup(ch, null)
+                    main.postDelayed({ create(ch, ssid, pass, band, tries - 1) }, 1500)
+                } else if (band == WifiP2pConfig.GROUP_OWNER_BAND_5GHZ) {
                     status("5 GHz indisponível, tentando outra banda…")
                     create(ch, ssid, pass, WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
-                } else status("Falha ao criar o grupo ($reason). Ligue o Wi-Fi e a localização.")
+                } else status("Falha ao criar o grupo ($reason). Desligue o hotspot, reinicie o Wi-Fi e tente de novo.")
             }
         })
     }
@@ -209,7 +212,7 @@ class Link(
                 progress(if (total > 0) done.toFloat() / total else 1f, done / 1e6f / seconds())
             }
         }
-        fun summary(count: Int) = "✅ %d arquivo(s), %.1f MB em %.1f s (%.1f MB/s)"
+        fun summary(count: Int) = "Concluído: %d arquivo(s), %.1f MB em %.1f s (%.1f MB/s)"
             .format(count, total / 1e6f, seconds(), total / 1e6f / seconds())
     }
 
@@ -250,10 +253,10 @@ class Link(
         val count = input.readInt()
         require(count in 1..1000)
         val list = List(count) { input.readUTF() to input.readLong() }
-        out.writeUTF("${me.avatar} ${me.name}")
+        out.writeUTF(me.name)
         out.flush()
         qr(null)
-        status("Recebendo de $avatar $name…")
+        status("Recebendo de $name…")
         val meter = Meter(list.sumOf { it.second })
         val buffer = ByteArray(CHUNK)
         val resolver = app.contentResolver

@@ -13,8 +13,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.*
 
-private val avatars = listOf("🦊", "🐺", "🐼", "🦁", "🐯", "🐸", "🤖", "👾", "🚀", "⚡", "🐙", "🦄")
-
 private fun randomName() = listOf("Raposa", "Lobo", "Cometa", "Falcão", "Pixel", "Nebula").random() + " " +
     listOf("Neon", "Turbo", "Cósmico", "Veloz", "Lunar").random()
 
@@ -25,7 +23,7 @@ data class Profile(val name: String, val avatar: String) {
     companion object {
         fun load(c: Context): Profile? {
             val p = c.getSharedPreferences("profile", 0)
-            return Profile(p.getString("name", null) ?: return null, p.getString("avatar", null) ?: avatars[0])
+            return Profile(p.getString("name", null) ?: return null, p.getString("avatar", null) ?: "0")
         }
     }
 }
@@ -33,7 +31,7 @@ data class Profile(val name: String, val avatar: String) {
 @Composable
 fun ProfileScreen(current: Profile?, onSave: (Profile) -> Unit) {
     var name by rememberSaveable { mutableStateOf(current?.name ?: randomName()) }
-    var avatar by rememberSaveable { mutableStateOf(current?.avatar ?: avatars.random()) }
+    var avatar by rememberSaveable { mutableStateOf(current?.avatar ?: (0 until AVATARS).random().toString()) }
     Column(
         Modifier.fillMaxSize().background(Color(0xFF070B1F)).safeDrawingPadding()
             .verticalScroll(rememberScrollState()).padding(24.dp),
@@ -41,15 +39,12 @@ fun ProfileScreen(current: Profile?, onSave: (Profile) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text("Escolha seu avatar", color = Color.White, fontSize = 26.sp)
-        avatars.chunked(4).forEach { row ->
+        (0 until AVATARS).chunked(4).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { item ->
-                    Box(
-                        Modifier.size(64.dp).clip(CircleShape).background(Color(0xFF10163A))
-                            .border(3.dp, if (item == avatar) Color(0xFF00E5FF) else Color.Transparent, CircleShape)
-                            .clickable { avatar = item },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(item, fontSize = 32.sp) }
+                row.forEach { i ->
+                    Avatar(i.toString(), 66.dp, Modifier
+                        .border(3.dp, if (avatar == i.toString()) Color.White else Color.Transparent, CircleShape)
+                        .clip(CircleShape).clickable { avatar = i.toString() })
                 }
             }
         }

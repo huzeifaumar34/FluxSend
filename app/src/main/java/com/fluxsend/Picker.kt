@@ -19,6 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,7 +106,7 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
             TextButton(onBack) { Text("Voltar", color = Color(0xFF00E5FF)) }
             Text("Selecionar arquivos", color = Color.White, fontSize = 20.sp)
         }
-        ScrollableTabRow(tab, containerColor = Color(0xFF10163A), edgePadding = 0.dp) {
+        ScrollableTabRow(tab, containerColor = Panel, contentColor = Cyan, edgePadding = 0.dp) {
             tabs.forEachIndexed { i, name -> Tab(tab == i, { tab = i }, text = { Text(name, color = Color.White) }) }
         }
         if (tab == 0) Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -155,8 +158,15 @@ private fun Thumb(item: Item, modifier: Modifier) {
         value = withContext(Dispatchers.IO) { runCatching { item.thumb?.invoke() }.getOrNull() }
     }
     val bitmap = image
-    if (bitmap != null) Image(bitmap.asImageBitmap(), null, modifier, contentScale = ContentScale.Crop)
-    else Box(modifier.background(Color(0xFF10163A)), contentAlignment = Alignment.Center) {
-        Text(if (item.size < 0) "📁" else "📄", fontSize = 24.sp)
+    if (bitmap != null) Image(bitmap.asImageBitmap(), null, modifier.clip(RoundedCornerShape(16.dp)), contentScale = ContentScale.Crop)
+    else Box(modifier.clip(RoundedCornerShape(16.dp)).background(Panel), contentAlignment = Alignment.Center) {
+        val name = item.name.lowercase()
+        val (icon, color) = when {
+            item.size < 0 -> R.drawable.ic_folder to Amber
+            name.substringAfterLast('.') in listOf("mp4", "mkv", "avi", "webm") -> R.drawable.ic_video to Magenta
+            name.substringAfterLast('.') in listOf("mp3", "m4a", "ogg", "wav") -> R.drawable.ic_music to Pink
+            else -> R.drawable.ic_file to Cyan
+        }
+        Icon(painterResource(icon), null, Modifier.size(32.dp), tint = color)
     }
 }
