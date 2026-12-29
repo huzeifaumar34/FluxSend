@@ -13,5 +13,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
       - run: gradle -p desktop createDistributable
+      - name: Confirma que o programa abre
+        shell: pwsh
+        run: |
+          $p = Start-Process desktop/build/compose/binaries/main/app/FluxSend/FluxSend.exe -PassThru
+          Start-Sleep 20
+          if ($p.HasExited) { Write-Error "O FluxSend fechou sozinho ($($p.ExitCode))"; exit 1 }
+          Stop-Process -Name FluxSend -Force
       - uses: actions/upload-artifact@v4
         with: { name: FluxSend-windows, path: desktop/build/compose/binaries/main/app }
