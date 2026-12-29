@@ -1,0 +1,36 @@
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  android:
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+  windows:
+    uses: ./.github/workflows/windows.yml
+  publicar:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: FluxSend-apk, path: apk }
+      - uses: actions/download-artifact@v4
+        with: { name: FluxSend-windows, path: windows }
+      - name: Publica a versão
+        run: |
+          V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          cp apk/*.apk "FluxSend-$V.apk"
+          (cd windows && zip -qr "../FluxSend-$V-Windows.zip" .)
+          if gh release view "v$V" >/dev/null 2>&1; then
+            gh release upload "v$V" "FluxSend-$V.apk" "FluxSend-$V-Windows.zip" --clobber
+          else
+            gh release create "v$V" "FluxSend-$V.apk" "FluxSend-$V-Windows.zip" --target "$GITHUB_SHA" \
+              --title "FluxSend $V" \
+              --notes "Android 10 ou mais novo: instale o .apk. Windows: extraia o .zip e abra FluxSend/FluxSend.exe."
+          fi

@@ -1,7 +1,9 @@
 name: Windows
 on:
   push:
+    branches-ignore: [main]
     paths: ['desktop/**', '.github/workflows/windows.yml']
+  workflow_call:
   workflow_dispatch:
 jobs:
   build:

@@ -8,7 +8,18 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.text.format.Formatter
+import android.util.LruCache
 import android.util.Size
+import androidx.compose.animation.core.*
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -138,6 +149,10 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
     var sort by remember { mutableIntStateOf(0) }
     var hidden by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<Item?>(null) }
+    val spots = remember { HashMap<Uri, Offset>() } // onde cada cartão está na tela
+    val flights = remember { mutableStateListOf<Flight>() }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    var capsule by remember { mutableStateOf(Offset.Zero) }
     var query by remember { mutableStateOf<String?>(null) }
     val views = remember { mutableStateMapOf(0 to 2, 1 to 1, 2 to 0, 3 to 0, 4 to 2) }
     val chosen = remember { mutableStateMapOf<Uri, Item>() }
@@ -163,14 +178,18 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
     // Pasta: tocar abre, o círculo marca a pasta inteira
     fun mark(item: Item) {
         if (item.uri in chosen) chosen.remove(item.uri)
-        else if (item.size != 0L && chosen.size < 1000) chosen[item.uri] = item
+        else if (item.size != 0L && chosen.size < 1000) {
+            chosen[item.uri] = item
+            val from = spots[item.uri]
+            if (from != null && flights.size < 6) flights += Flight(System.nanoTime(), item, from)
+        }
     }
     fun toggle(item: Item) {
         if (item.size < 0) { folder = File(item.uri.path!!); query = null }
         else mark(item)
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
     Column(Modifier.fillMaxSize().background(Night).safeDrawingPadding()) {
         Row(Modifier.padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Tool(R.drawable.ic_back, "Voltar", onClick = onBack)
@@ -223,7 +242,8 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
                     items(list, key = { it.uri.toString() }) { item ->
                         val marked = item.uri in chosen
                         val shape = RoundedCornerShape(20.dp)
-                        val card = Modifier.clip(shape).background(Panel)
+                        val card = Modifier.onGloballyPositioned { spots[item.uri] = it.boundsInRoot().center }
+                            .clip(shape).background(Panel)
                             .border(if (marked) 2.5.dp else 1.dp, if (marked) color else Color(0x22FFFFFF), shape)
                             .combinedClickable(onClick = { toggle(item) },
                                 onLongClick = { if (playable(item)) playing = item else toggle(item) })
@@ -253,7 +273,21 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
         }
         val total = chosen.values.sumOf { maxOf(it.size, 0L) }
         val folders = chosen.values.count { it.size < 0 }
-        Row(Modifier.padding(12.dp).fillMaxWidth().background(Panel, RoundedCornerShape(26.dp))
+        // A cápsula enche e dá um salto a cada item que entra
+        val fill by animateFloatAsState(1f - 1f / (1f + chosen.size / 6f), tween(600), label = "encher")
+        val bounce = remember { Animatable(1f) }
+        LaunchedEffect(chosen.size) {
+            if (chosen.isNotEmpty()) {
+                delay(if (flights.isNotEmpty()) 450L else 0L)
+                bounce.animateTo(1.04f, tween(90))
+                bounce.animateTo(1f, spring(dampingRatio = 0.35f))
+            }
+        }
+        Row(Modifier.padding(12.dp).fillMaxWidth()
+            .onGloballyPositioned { capsule = it.boundsInRoot().center }
+            .graphicsLayer { scaleX = bounce.value; scaleY = bounce.value }
+            .clip(RoundedCornerShape(26.dp)).background(Panel)
+            .drawBehind { drawRect(color.copy(alpha = 0.22f), size = size.copy(width = size.width * fill)) }
             .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(26.dp)).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -267,14 +301,43 @@ fun Picker(start: Int, onBack: () -> Unit, onNext: (List<Item>) -> Unit) {
             }
         }
     }
+    flights.forEach { flight ->
+        key(flight.id) { Flying(flight, flight.from - origin, capsule - origin) { flights.remove(flight) } }
+    }
     playing?.let { Player(it) { playing = null } }
     }
 }
 
+private class Flight(val id: Long, val item: Item, val from: Offset)
+
+/** A miniatura voa em arco do cartão até a cápsula. */
+@Composable
+private fun Flying(flight: Flight, from: Offset, to: Offset, done: () -> Unit) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
+        done()
+    }
+    Box(Modifier.size(64.dp).graphicsLayer {
+        val p = progress.value
+        translationX = from.x + (to.x - from.x) * p - size.width / 2
+        translationY = from.y + (to.y - from.y) * p - size.height / 2 - sin(p * PI.toFloat()) * 90.dp.toPx()
+        scaleX = 1f - 0.65f * p
+        scaleY = scaleX
+        rotationZ = 25f * p
+        alpha = 1f - 0.4f * p * p
+    }) { Thumb(flight.item, Modifier.fillMaxSize()) }
+}
+
+// Miniaturas já carregadas, para o voo não começar em branco
+private val thumbs = LruCache<Uri, Bitmap>(60)
+
 @Composable
 private fun Thumb(item: Item, modifier: Modifier) {
-    val image by produceState<Bitmap?>(null, item.uri) {
-        value = withContext(Dispatchers.IO) { runCatching { item.thumb?.invoke() }.getOrNull() }
+    val image by produceState<Bitmap?>(thumbs.get(item.uri), item.uri) {
+        if (value == null) value = withContext(Dispatchers.IO) {
+            runCatching { item.thumb?.invoke() }.getOrNull()?.also { thumbs.put(item.uri, it) }
+        }
     }
     val bitmap = image
     if (bitmap != null) Image(bitmap.asImageBitmap(), null, modifier.clip(RoundedCornerShape(16.dp)), contentScale = ContentScale.Crop)

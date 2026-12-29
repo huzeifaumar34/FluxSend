@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity() {
                             1 -> HistoryList()
                             else -> {
                                 RowCard(R.drawable.ic_person, Magenta, "Meu perfil", "Nome e avatar", "Editar") { editing = true }
-                                RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 1.0", "Transferência direta, sem internet") {}
+                                RowCard(R.drawable.ic_bolt, Cyan, "FluxSend 1.1", "Transferência direta, sem internet") {}
                             }
                         }
                     }

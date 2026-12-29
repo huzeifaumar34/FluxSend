@@ -14,8 +14,9 @@ Crie antes um repositório vazio. Dentro da pasta FluxSend:
 
 Como senha, use um token do GitHub com permissão para o repositório e para workflows.
 
-## Baixar o APK
-GitHub > Actions > execução mais recente > Artifacts > FluxSend-apk.
+## Baixar
+Em [Releases](../../releases/latest): o `.apk` para Android e o `.zip` para Windows.
+Cada envio para a `main` publica a versão indicada em `app/build.gradle.kts`.
 
 ## Assinatura fixa (recomendado)
 Sem isso, cada build usa uma chave diferente e é preciso desinstalar antes de atualizar.
@@ -29,7 +30,7 @@ KEYSTORE_BASE64 (conteúdo do .b64), KEYSTORE_PASSWORD, KEY_ALIAS (fluxsend) e K
 Guarde uma cópia do .jks e não o envie ao repositório.
 
 ## Windows
-1. GitHub > Actions > Windows > Artifacts > FluxSend-windows. Extraia e abra FluxSend/FluxSend.exe.
+1. Baixe o .zip do Windows em Releases, extraia e abra FluxSend/FluxSend.exe.
 2. Permita o acesso em redes privadas se o Windows perguntar.
 3. No celular (1.0 ou mais novo), na mesma rede: Enviar, escolha e leia o QR do computador.
 

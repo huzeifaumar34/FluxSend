@@ -17,7 +17,7 @@ compose.desktop.application {
     nativeDistributions {
         targetFormats(TargetFormat.Exe)
         packageName = "FluxSend"
-        packageVersion = "1.0.0"
+        packageVersion = "1.1.0"
         includeAllModules = true // TLS precisa dos módulos de criptografia
     }
 }
